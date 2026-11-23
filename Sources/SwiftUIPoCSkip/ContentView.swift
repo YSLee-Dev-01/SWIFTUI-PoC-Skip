@@ -3,6 +3,7 @@ import SwiftUI
 enum ContentTab: String, Hashable {
     case map
     case camera
+    case marker
 }
 
 struct ContentView: View {
@@ -18,6 +19,9 @@ struct ContentView: View {
             CameraDemoView()
                 .tabItem { Label("Camera", systemImage: "scope") }
                 .tag(ContentTab.camera)
+            MarkerDemoView()
+                .tabItem { Label("Marker", systemImage: "mappin") }
+                .tag(ContentTab.marker)
         }
     }
 }
