@@ -1,17 +1,21 @@
 import SwiftUI
 
 enum ContentTab: String, Hashable {
-    case welcome, home, settings
+    case map, welcome, home, settings
 }
 
 struct ContentView: View {
-    @AppStorage("tab") var tab = ContentTab.welcome
+    @AppStorage("tab") var tab = ContentTab.map
     @AppStorage("name") var welcomeName = "Skipper"
     @AppStorage("appearance") var appearance = ""
     @State var viewModel = ViewModel()
 
     var body: some View {
         TabView(selection: $tab) {
+            NaverMapView()
+                .tabItem { Label("Map", systemImage: "map.fill") }
+                .tag(ContentTab.map)
+
             NavigationStack {
                 WelcomeView(welcomeName: $welcomeName)
             }
