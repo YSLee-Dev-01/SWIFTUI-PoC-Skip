@@ -6,7 +6,7 @@
 | ID | 단계 | 항목 | 상태 | 요약 |
 |---|---|---|---|---|
 | M1 | 기본 | SDK 설치·빌드(iOS SPM / Android Gradle) + 인증 성공 | ✅ | 양 플랫폼 설치·빌드·인증·타일 표시 성공. macOS 호스트 빌드(`swift build`/`skip test`)는 SDK SPM 매니페스트 문제로 실패하며, 범위에서 제외했다 |
-| M2 | 기본 | SwiftUI 화면 안에 지도 표시 (크기·safe area·회전) | ⬜ | |
+| M2 | 기본 | SwiftUI 화면 안에 지도 표시 (크기·safe area·회전) | ⚠️ | 전체 화면 기본 + 로고 마진·콘텐츠 패딩 자동 적용이 양쪽에서 동작. Android는 Skip safe area 의미 차이를 우회(인접성 보정, 가장자리에 닿지 않으면 `ignoresSafeArea: false`). 회전 시 지도 유지·여백 재계산 확인 |
 | M3 | 기본 | Swift 상태 → 지도: 카메라 이동/줌/애니메이션 | ⬜ | |
 | M4 | 기본 | 지도 → Swift 상태: 카메라 변경 이벤트로 중심 좌표·줌 반영 | ⬜ | |
 | M5 | 기본 | 마커 추가/삭제/갱신, 탭 이벤트 → SwiftUI 상태·sheet | ⬜ | |
@@ -28,3 +28,8 @@
 | M1 | `skip app launch`가 아티팩트 경로를 잘못 계산한다(`…/SWIFTUI-PoC-Skip/SWIFTUI-PoC-Skip/.build/…`) | Skip 도구/설정 (조사 중) | 우회: `xcodebuild SKIP_ACTION=launch` + `simctl` |
 | M1 | Android에서 SF Symbol `map.fill`이 ⚠️ 아이콘으로 표시된다 | Skip 한계 | 보류 (M10) |
 | M1 | 양 플랫폼의 SDK 기본 카메라 위치가 다르다(iOS 정자동 / Android 서울시청) | SDK 차이 | M3에서 초기 카메라를 명시 |
+| M2 | Skip(Android) `GeometryProxy.safeAreaInsets`가 가장자리에 닿지 않은 뷰에도 창 기준 inset을 돌려준다(SwiftUI와 의미 다름) | Skip 한계 | 우회: 위·왼쪽 인접성 보정. 아래·오른쪽은 판별 불가 |
+| M2 | Skip(Android)이 가장자리에 닿지 않은 뷰에도 `.ignoresSafeArea()` 확장을 적용해 형제 뷰(푸터)를 덮는다 | Skip 한계 | 우회: 그런 레이아웃은 `ignoresSafeArea: false`. M10에서 기본값 재검토 |
+| M2 | `max(0, Double)`의 `0`이 Kotlin `Int`로 트랜스파일되어 컴파일 실패 / `.monospacedDigit()` 미지원 | Skip 한계 | `0.0` 사용 / 제거 |
+| M2 | (M1 건 해소) Android 지도 상태바 침범은 `ComposeView`를 TabView 직속 콘텐츠로 둘 때만 생기고, `GeometryReader`로 감싼 현재 구조에서는 생기지 않는다 | Skip 동작(원인 세부 미검증) | 해소 |
+| M2 | iOS 시뮬레이터 회전 자동화 불가(osascript 키 입력 권한 거부, simctl 회전 명령 없음) | 설정(로컬 권한) | 수동 확인 |
