@@ -94,7 +94,7 @@ private extension NaverMapCoordinator {
   - `NaverMapView.swift` — 공통 (분기 없음 또는 최소한의 진입 분기)
   - `NaverMapView+iOS.swift` — 파일 전체를 `#if !SKIP` → `#if canImport(NMapsMap)`로 감쌈
   - `NaverMapView+Android.swift` — 파일 전체를 `#if SKIP`로 감쌈
-- 짧은 분기(몇 줄)는 `ContentView.swift`의 `PlatformHeartView`처럼 한 뷰 안에서 처리해도 된다.
+- 짧은 분기(몇 줄)는 한 뷰 안에서 `#if SKIP` / `#else`로 처리해도 된다.
 - 분기 조건은 `#if SKIP` / `#if !SKIP`으로 통일한다. `#if os(Android)`는 쓰지 않는다.
 - SDK 타입(`NMGLatLng`, `NMFMarker`, `LatLng`, `Marker`, `NaverMap`)은 플랫폼 구현 파일 밖으로 내보내지 않는다. 공통 레이어는 공통 모델만 쓴다.
 - Kotlin import는 `#if SKIP` 안에 쓰고, 와일드카드는 `import com.naver.maps.map.__` 형식을 쓴다.
