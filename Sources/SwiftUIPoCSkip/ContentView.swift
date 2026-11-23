@@ -11,7 +11,7 @@ struct ContentView: View {
     // MARK: - View
     var body: some View {
         TabView(selection: $tab) {
-            NaverMapView()
+            MapLayoutDemoView()
                 .tabItem { Label("Map", systemImage: "map.fill") }
                 .tag(ContentTab.map)
         }
