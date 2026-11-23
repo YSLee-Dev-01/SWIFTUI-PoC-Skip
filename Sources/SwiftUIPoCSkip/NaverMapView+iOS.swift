@@ -12,6 +12,8 @@ struct NaverMapPlatformView: UIViewRepresentable {
     let initialCamera: MapCamera
     /// id가 바뀔 때만 한 번 적용한다(P3).
     let cameraCommand: MapCameraCommand?
+    /// 지도 → Swift 카메라 이벤트(M4).
+    let onCameraEvent: (MapCameraEvent) -> Void
 
     // MARK: - Life Cycle
     func makeCoordinator() -> Coordinator {
@@ -24,27 +26,75 @@ struct NaverMapPlatformView: UIViewRepresentable {
         let mapView = NMFMapView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
         let coordinator = context.coordinator
         coordinator.defaultLogoMargin = mapView.logoMargin
+        coordinator.onCameraEvent = self.onCameraEvent
+        // P1: NMFMapView에 카메라 델리게이트를 단다(deprecated `delegate` 대신).
+        mapView.addCameraDelegate(delegate: coordinator)
         // 초기 카메라는 여기서 1회만. updateUIView에서 카메라를 건드리면 리렌더링마다 원위치로 튄다(P2).
         mapView.moveCamera(Self.makeCameraUpdate(for: MapCameraMove.moveTo(self.initialCamera)))
         // 이미 있던 명령은 재생하지 않는다(지도를 다시 만들면 initialCamera부터 시작).
         coordinator.appliedCommandId = self.cameraCommand?.id
         self.applyInsets(to: mapView, coordinator: coordinator)
+        // makeUIView(뷰 업데이트) 도중에 Observable 상태를 바꾸지 않도록 다음 런루프에서 알린다.
+        DispatchQueue.main.async { [weak mapView, weak coordinator] in
+            guard let mapView, let coordinator, !coordinator.isDismantled else {
+                return
+            }
+            coordinator.onCameraEvent(.ready(Self.makeCamera(from: mapView.cameraPosition)))
+        }
         return mapView
     }
 
     func updateUIView(_ uiView: NMFMapView, context: Context) {
+        // 최신 클로저로 교체(오래된 캡처 방지).
+        context.coordinator.onCameraEvent = self.onCameraEvent
         self.applyInsets(to: uiView, coordinator: context.coordinator)
         self.applyCameraCommand(to: uiView, coordinator: context.coordinator)
+    }
+
+    static func dismantleUIView(_ uiView: NMFMapView, coordinator: Coordinator) {
+        uiView.removeCameraDelegate(delegate: coordinator)
+        coordinator.isDismantled = true
+        // 뷰 업데이트 도중에 Observable 상태를 바꾸지 않도록 다음 런루프에서 알린다.
+        let onCameraEvent = coordinator.onCameraEvent
+        DispatchQueue.main.async {
+            onCameraEvent(.destroyed)
+        }
     }
 }
 
 // MARK: - Coordinator
 extension NaverMapPlatformView {
-    final class Coordinator {
+    final class Coordinator: NSObject {
         // MARK: - Properties
         var defaultLogoMargin: UIEdgeInsets = .zero
         var appliedInsets: EdgeInsets?
         var appliedCommandId: Int?
+        var onCameraEvent: (MapCameraEvent) -> Void = { _ in }
+        /// dismantle 뒤 늦게 도착한 `.ready`를 막는다.
+        var isDismantled = false
+        /// `cameraIsChanging`에는 animated가 없어 시작(will) 시점 값을 재사용한다(Android `onCameraChange`와 의미 통일).
+        var isAnimatedChange = false
+    }
+}
+
+// MARK: - NMFMapViewCameraDelegate
+extension NaverMapPlatformView.Coordinator: NMFMapViewCameraDelegate {
+    func mapView(_ mapView: NMFMapView, cameraWillChangeByReason reason: Int, animated: Bool) {
+        self.isAnimatedChange = animated
+        self.onCameraEvent(.changing(NaverMapPlatformView.makeCamera(from: mapView.cameraPosition), reason: MapCameraChangeReason(sdkValue: reason), animated: animated))
+    }
+
+    func mapView(_ mapView: NMFMapView, cameraIsChangingByReason reason: Int) {
+        self.onCameraEvent(.changing(NaverMapPlatformView.makeCamera(from: mapView.cameraPosition), reason: MapCameraChangeReason(sdkValue: reason), animated: self.isAnimatedChange))
+    }
+
+    func mapViewCameraIdle(_ mapView: NMFMapView) {
+        let bounds = mapView.contentBounds
+        let mapBounds = MapBounds(
+            southWest: MapCoordinate(latitude: bounds.southWestLat, longitude: bounds.southWestLng),
+            northEast: MapCoordinate(latitude: bounds.northEastLat, longitude: bounds.northEastLng)
+        )
+        self.onCameraEvent(.idle(NaverMapPlatformView.makeCamera(from: mapView.cameraPosition), bounds: mapBounds))
     }
 }
 
@@ -94,6 +144,10 @@ private extension NaverMapPlatformView {
         }
     }
 
+    static func makeCamera(from position: NMFCameraPosition) -> MapCamera {
+        MapCamera(target: MapCoordinate(latitude: position.target.lat, longitude: position.target.lng), zoom: position.zoom)
+    }
+
     static func makeCameraUpdate(for move: MapCameraMove) -> NMFCameraUpdate {
         switch move {
         case .moveTo(let camera):
@@ -129,6 +183,7 @@ struct NaverMapPlatformView: View {
     let contentInsets: EdgeInsets
     let initialCamera: MapCamera
     let cameraCommand: MapCameraCommand?
+    let onCameraEvent: (MapCameraEvent) -> Void
 
     // MARK: - View
     var body: some View {

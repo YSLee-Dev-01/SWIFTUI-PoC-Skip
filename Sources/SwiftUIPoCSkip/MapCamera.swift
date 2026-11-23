@@ -57,6 +57,53 @@ struct MapCameraCommand: Equatable {
     let duration: Double
 }
 
+/// 위경도 영역 (SDK 타입 `NMGLatLngBounds` / `LatLngBounds`의 공통 표현).
+struct MapBounds: Equatable {
+    var southWest: MapCoordinate
+    var northEast: MapCoordinate
+}
+
+/// 카메라가 움직인 원인. 양쪽 SDK의 정수값이 같다
+/// (iOS `NMFMapChangedBy*`, Android `CameraUpdate.REASON_*`: 0, -1, -2, -3, -4 — 헤더·javap로 확인, M4).
+enum MapCameraChangeReason: String {
+    case developer
+    case gesture
+    case control
+    case location
+    case contentPadding
+    case unknown
+
+    // MARK: - Init
+    init(sdkValue: Int) {
+        switch sdkValue {
+        case 0:
+            self = .developer
+        case -1:
+            self = .gesture
+        case -2:
+            self = .control
+        case -3:
+            self = .location
+        case -4:
+            self = .contentPadding
+        default:
+            self = .unknown
+        }
+    }
+}
+
+/// 플랫폼 지도 → 공통 상태로 올리는 카메라 이벤트 (M4).
+enum MapCameraEvent {
+    /// 지도(플랫폼 뷰)가 만들어져 명령을 받을 수 있다.
+    case ready(MapCamera)
+    /// 카메라가 움직이는 중(시작 포함). 프레임마다 올 수 있다.
+    case changing(MapCamera, reason: MapCameraChangeReason, animated: Bool)
+    /// 움직임이 끝났다. `bounds`는 콘텐츠 패딩을 뺀 영역.
+    case idle(MapCamera, bounds: MapBounds)
+    /// 지도(플랫폼 뷰)가 해제됐다. 다시 만들어지면 `ready`부터 시작한다.
+    case destroyed
+}
+
 /// 로그 비교용 카메라 문자열 (좌표 소수 5자리, 줌 소수 2자리).
 func describeCamera(latitude: Double, longitude: Double, zoom: Double) -> String {
     let lat = (latitude * 100000.0).rounded() / 100000.0
