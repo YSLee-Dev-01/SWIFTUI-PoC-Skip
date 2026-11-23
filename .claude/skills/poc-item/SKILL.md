@@ -9,9 +9,10 @@ allowed-tools:
   - AskUserQuestion
   - Skill(swift-review)
   - Bash(mkdir -p *)
-  - Bash(swift build*)
   - Bash(skip *)
   - Bash(xcodebuild *)
+  - Bash(xcrun simctl *)
+  - Bash(adb *)
 ---
 
 # poc-item
@@ -49,11 +50,14 @@ $ARGUMENTS 검증 항목을 진행한다. 기록 파일은 `docs/poc/$ARGUMENTS.
 
 1. **공통 → iOS → Android 순서**로 구현한다.
 2. 각 단계 후 빌드로 확인한다. 실패하면 2회까지 수정을 시도한다.
-   - 공통 코드: `swift build`
-   - iOS: `xcodebuild … SKIP_ACTION=none build`
-   - Android: `xcodebuild … SKIP_ACTION=build build` (Gradle까지 실행)
+   - 공통 코드 + iOS: `xcodebuild … SKIP_ACTION=none build`
+     (`swift build`는 NMapsMap에 macOS 슬라이스가 없어 실패하므로 쓰지 않는다 — CLAUDE.md 11절 [M1])
+   - Android: `xcodebuild … SKIP_ACTION=build build` (트랜스파일 + Gradle까지 실행)
 3. 2회 수정해도 빌드가 실패하면 멈춘다. 원인을 **Skip 한계 / SDK 한계 / 설정 문제** 중 하나로 분류해 기록 파일의 "걸림돌" 칸에 남기고 사용자에게 보고한다.
-4. 실행 확인: `skip app launch`로 시뮬레이터·에뮬레이터에서 동작을 확인한다.
+4. 실행 확인: 시뮬레이터·에뮬레이터에서 동작을 확인한다. `skip app launch`는 아티팩트 경로 중복 문제로 실패하므로 쓰지 않는다(CLAUDE.md 11절 [M1]).
+   - Android: `xcodebuild … SKIP_ACTION=launch build`(설치·실행). 재실행만 할 때는 `adb shell am start -n com.yslee.swiftuipocskip/swift.uipo.cskip.MainActivity`
+   - iOS: `xcrun simctl install booted <DerivedData>/…/Debug-iphonesimulator/SwiftUIPoCSkip.app` 후 `xcrun simctl launch booted com.yslee.swiftuipocskip`
+     (화면 상태는 `@AppStorage` 키를 실행 인자로 지정. 예: `-tab camera`)
    - 화면을 직접 확인할 수 없으면 사용자에게 확인을 요청하고, 무엇을 봐야 하는지(성공 기준)를 함께 알려준다.
    - 한쪽 플랫폼만 확인했다면 기록에 명시한다.
 5. 구현이 끝나면 `swift-review` 스킬로 변경 파일을 리뷰한다.
