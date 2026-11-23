@@ -10,3 +10,18 @@
 # this is a transpiled Skip Lite module
 skip:
   mode: 'transpiled'
+
+# 네이버 지도 Android SDK (iOS NMapsMap과 같은 버전으로 유지)
+settings:
+  contents:
+    - block: 'dependencyResolutionManagement'
+      contents:
+        - block: 'repositories'
+          contents:
+            - 'maven("https://repository.map.naver.com/archive/maven")'
+
+build:
+  contents:
+    - block: 'dependencies'
+      contents:
+        - 'implementation("com.naver.maps:map-sdk:3.24.1")'
