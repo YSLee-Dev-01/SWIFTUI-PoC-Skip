@@ -8,7 +8,7 @@
 | M1 | 기본 | SDK 설치·빌드(iOS SPM / Android Gradle) + 인증 성공 | ✅ | 양 플랫폼 설치·빌드·인증·타일 표시 성공. macOS 호스트 빌드(`swift build`/`skip test`)는 SDK SPM 매니페스트 문제로 실패하며, 범위에서 제외했다 |
 | M2 | 기본 | SwiftUI 화면 안에 지도 표시 (크기·safe area·회전) | ⚠️ | 전체 화면 기본 + 로고 마진·콘텐츠 패딩 자동 적용이 양쪽에서 동작. Android는 Skip safe area 의미 차이를 우회(인접성 보정, 가장자리에 닿지 않으면 `ignoresSafeArea: false`). 회전 시 지도 유지·여백 재계산 확인 |
 | M3 | 기본 | Swift 상태 → 지도: 카메라 이동/줌/애니메이션 | ✅ | `NaverMapState`(@Observable) + 토큰 명령. 같은 7개 명령의 완료 좌표·줌이 양쪽에서 완전히 일치, 취소 동작도 동일. iOS는 크기 0 뷰 초기 카메라 오차를 임시 프레임으로 보정 |
-| M4 | 기본 | 지도 → Swift 상태: 카메라 변경 이벤트로 중심 좌표·줌 반영 | ⬜ | |
+| M4 | 기본 | 지도 → Swift 상태: 카메라 변경 이벤트로 중심 좌표·줌 반영 | ⚠️ | `MapCameraEvent`(ready/changing/idle/destroyed) → `NaverMapState`(`camera` idle + `liveCamera` 실시간 + 원인). 7개 명령 idle 값 양쪽 완전 일치, gesture/control/developer 원인 일치. Android는 리사이즈(회전) 시 `onCameraIdle` 누락을 100ms 합성으로 우회 |
 | M5 | 기본 | 마커 추가/삭제/갱신, 탭 이벤트 → SwiftUI 상태·sheet | ⬜ | |
 | M6 | 기본 | 정보창, 커스텀 마커 이미지 (공통 에셋 사용 가능 여부) | ⬜ | |
 | M7 | 실사용 | 오버레이: 폴리라인/폴리곤/원/경로선 | ⬜ | |
@@ -37,3 +37,6 @@
 | M3 | iOS `easing`(in-out) 없음 / `cameraUpdateWithZoomBy` 없음 | SDK 차이 | `.easeIn` 대응 / `NMFCameraUpdateParams.zoom(by:)` |
 | M3 | Kotlin에서 연관값 enum `String(describing:)`이 객체 해시로 출력 | Skip 한계 | `logDescription` 직접 구현 |
 | M3 | Android `AndroidView(factory:)`는 MapView 교체를 반영하지 않을 수 있음 / `onSaveInstanceState`·`onLowMemory` 미전달 | Compose 동작 / 범위 밖 | M11에서 확인 |
+| M4 | Android `MapView` 리사이즈(회전) 시 `onCameraChange(developer, false)`만 오고 `onCameraIdle`이 오지 않는다(iOS는 옴) | SDK 한계 | 우회: 100ms 동안 idle·후속 change가 없으면 idle 합성. 임계값은 에뮬레이터 기준 |
+| M4 | iOS `cameraIsChanging`이 Android `onCameraChange`보다 2~9배 자주 호출된다 / `animated` 인자 없음 | SDK 차이 | 그대로 둠(프레임 단위로 합쳐짐) / will 값 재사용 |
+| M4 | `keepCamera = true` 패딩 변경은 카메라 이벤트를 내지 않아 `contentPadding` 원인이 관찰되지 않는다 | SDK 사양 | 기록만 |
