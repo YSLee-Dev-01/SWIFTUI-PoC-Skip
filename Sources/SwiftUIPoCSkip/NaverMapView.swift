@@ -1,12 +1,73 @@
 import SwiftUI
 
+/// 지도 뷰의 레이아웃 정보 (디버그·검증용).
+struct MapLayoutInfo: Equatable {
+    /// safe area 안쪽 영역의 크기. `ignoresSafeArea`면 지도는 여기에 `insets`만큼 더 확장되어 그려진다.
+    var size: CGSize
+    /// 지도가 safe area로 확장된 양. 로고 마진과 콘텐츠 패딩에 그대로 쓰인다.
+    var insets: EdgeInsets
+}
+
 /// 네이버 지도 공통 진입점.
 ///
-/// M1 범위: 인증 확인용 최소 구현(SDK 기본 카메라, 옵션 없음).
-/// 플랫폼 구현은 `NaverMapPlatformView`(`NaverMapView+iOS.swift` / `NaverMapView+Android.swift`)이다.
+/// - 기본은 전체 화면이다. 지도가 맞닿은 safe area(상태바·탭바·홈 인디케이터)까지 확장되고,
+///   확장된 만큼 로고 마진과 콘텐츠 패딩을 넣어 로고가 시스템 UI에 가려지지 않게 한다(공식 가이드의 로고 가림 금지 규정).
+/// - **화면 가장자리에 닿지 않는 레이아웃**(고정 높이, 위아래에 다른 뷰가 있는 배치)에서는 `ignoresSafeArea: false`를 넘긴다.
+///   Skip(Android)은 가장자리에 닿지 않은 뷰도 `.ignoresSafeArea()`로 확장해 옆 뷰를 덮는다(M2 걸림돌).
+/// - 플랫폼 구현은 `NaverMapPlatformView`(`NaverMapView+iOS.swift` / `NaverMapView+Android.swift`)이다.
 struct NaverMapView: View {
+    // MARK: - Properties
+    /// `true`(기본)면 safe area까지 화면 끝을 채운다. `false`면 safe area 안쪽에만 그린다.
+    var ignoresSafeArea = true
+    var onLayoutChange: ((MapLayoutInfo) -> Void)? = nil
+
     // MARK: - View
+    /// safe area를 존중하는 바깥 `GeometryReader`에서 inset을 읽고, 지도만 `.ignoresSafeArea()`로 확장한다.
+    /// (`GeometryReader` 자체에 `.ignoresSafeArea()`를 걸면 iOS는 inset이 0으로 읽힌다 — M2에서 확인)
     var body: some View {
-        NaverMapPlatformView()
+        GeometryReader { proxy in
+            let insets = self.ignoresSafeArea ? Self.adjacentInsets(proxy.safeAreaInsets, safeFrame: proxy.frame(in: .global)) : EdgeInsets()
+            let info = MapLayoutInfo(size: proxy.size, insets: insets)
+            self.platformMap(insets: insets)
+                .onAppear {
+                    self.onLayoutChange?(info)
+                }
+                .onChange(of: info) { _, newValue in
+                    self.onLayoutChange?(newValue)
+                }
+        }
+    }
+}
+
+// MARK: - View
+private extension NaverMapView {
+    @ViewBuilder
+    func platformMap(insets: EdgeInsets) -> some View {
+        if self.ignoresSafeArea {
+            NaverMapPlatformView(contentInsets: insets)
+                .ignoresSafeArea()
+        } else {
+            NaverMapPlatformView(contentInsets: insets)
+        }
+    }
+}
+
+// MARK: - Method
+private extension NaverMapView {
+    /// 화면 가장자리에 실제로 닿은 쪽의 inset만 남긴다.
+    ///
+    /// iOS의 `safeAreaInsets`는 이미 맞닿은 가장자리만 보고하지만, Skip(Android)은 창 전체 기준 값(예: 상태바 24dp)을
+    /// 가장자리에 닿지 않은 뷰에도 돌려준다. 그래서 safe 영역의 전역 위치가 inset 경계와 같을 때만 위·왼쪽 값을 쓴다.
+    /// 아래·오른쪽은 창 크기를 알 수 없어 보정하지 않는다 → 가장자리에 닿지 않는 레이아웃은 `ignoresSafeArea: false`로 쓴다.
+    static func adjacentInsets(_ insets: EdgeInsets, safeFrame: CGRect) -> EdgeInsets {
+        let tolerance = 1.0
+        let touchesTop = abs(safeFrame.minY - insets.top) <= tolerance
+        let touchesLeading = abs(safeFrame.minX - insets.leading) <= tolerance
+        return EdgeInsets(
+            top: touchesTop ? insets.top : 0.0,
+            leading: touchesLeading ? insets.leading : 0.0,
+            bottom: insets.bottom,
+            trailing: insets.trailing
+        )
     }
 }
