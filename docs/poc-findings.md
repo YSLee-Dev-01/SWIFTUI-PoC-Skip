@@ -7,7 +7,7 @@
 |---|---|---|---|---|
 | M1 | 기본 | SDK 설치·빌드(iOS SPM / Android Gradle) + 인증 성공 | ✅ | 양 플랫폼 설치·빌드·인증·타일 표시 성공. macOS 호스트 빌드(`swift build`/`skip test`)는 SDK SPM 매니페스트 문제로 실패하며, 범위에서 제외했다 |
 | M2 | 기본 | SwiftUI 화면 안에 지도 표시 (크기·safe area·회전) | ⚠️ | 전체 화면 기본 + 로고 마진·콘텐츠 패딩 자동 적용이 양쪽에서 동작. Android는 Skip safe area 의미 차이를 우회(인접성 보정, 가장자리에 닿지 않으면 `ignoresSafeArea: false`). 회전 시 지도 유지·여백 재계산 확인 |
-| M3 | 기본 | Swift 상태 → 지도: 카메라 이동/줌/애니메이션 | ⬜ | |
+| M3 | 기본 | Swift 상태 → 지도: 카메라 이동/줌/애니메이션 | ✅ | `NaverMapState`(@Observable) + 토큰 명령. 같은 7개 명령의 완료 좌표·줌이 양쪽에서 완전히 일치, 취소 동작도 동일. iOS는 크기 0 뷰 초기 카메라 오차를 임시 프레임으로 보정 |
 | M4 | 기본 | 지도 → Swift 상태: 카메라 변경 이벤트로 중심 좌표·줌 반영 | ⬜ | |
 | M5 | 기본 | 마커 추가/삭제/갱신, 탭 이벤트 → SwiftUI 상태·sheet | ⬜ | |
 | M6 | 기본 | 정보창, 커스텀 마커 이미지 (공통 에셋 사용 가능 여부) | ⬜ | |
@@ -33,3 +33,7 @@
 | M2 | `max(0, Double)`의 `0`이 Kotlin `Int`로 트랜스파일되어 컴파일 실패 / `.monospacedDigit()` 미지원 | Skip 한계 | `0.0` 사용 / 제거 |
 | M2 | (M1 건 해소) Android 지도 상태바 침범은 `ComposeView`를 TabView 직속 콘텐츠로 둘 때만 생기고, `GeometryReader`로 감싼 현재 구조에서는 생기지 않는다 | Skip 동작(원인 세부 미검증) | 해소 |
 | M2 | iOS 시뮬레이터 회전 자동화 불가(osascript 키 입력 권한 거부, simctl 회전 명령 없음) | 설정(로컬 권한) | 수동 확인 |
+| M3 | iOS `NMFMapView(frame: .zero)`에서 초기 `moveCamera` 시 좌표 오차(약 120m) | SDK 한계 | 임시 프레임 320×320으로 해결 |
+| M3 | iOS `easing`(in-out) 없음 / `cameraUpdateWithZoomBy` 없음 | SDK 차이 | `.easeIn` 대응 / `NMFCameraUpdateParams.zoom(by:)` |
+| M3 | Kotlin에서 연관값 enum `String(describing:)`이 객체 해시로 출력 | Skip 한계 | `logDescription` 직접 구현 |
+| M3 | Android `AndroidView(factory:)`는 MapView 교체를 반영하지 않을 수 있음 / `onSaveInstanceState`·`onLowMemory` 미전달 | Compose 동작 / 범위 밖 | M11에서 확인 |
