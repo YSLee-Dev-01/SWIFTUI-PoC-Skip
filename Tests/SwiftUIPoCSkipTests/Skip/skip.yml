@@ -1,0 +1,4 @@
+# Skip configuration for SwiftUIPoCSkipTests module
+
+#build:
+#  contents:
