@@ -12,8 +12,12 @@ struct NaverMapPlatformView: UIViewRepresentable {
     let initialCamera: MapCamera
     /// id가 바뀔 때만 한 번 적용한다(P3).
     let cameraCommand: MapCameraCommand?
+    /// id 기준 diff로 반영한다(M5, P4).
+    let markers: [MapMarker]
     /// 지도 → Swift 카메라 이벤트(M4).
     let onCameraEvent: (MapCameraEvent) -> Void
+    let onMarkerTap: (String) -> Void
+    let onMapTap: (MapCoordinate) -> Void
 
     // MARK: - Life Cycle
     func makeCoordinator() -> Coordinator {
@@ -26,14 +30,16 @@ struct NaverMapPlatformView: UIViewRepresentable {
         let mapView = NMFMapView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
         let coordinator = context.coordinator
         coordinator.defaultLogoMargin = mapView.logoMargin
-        coordinator.onCameraEvent = self.onCameraEvent
-        // P1: NMFMapView에 카메라 델리게이트를 단다(deprecated `delegate` 대신).
+        self.updateCallbacks(of: coordinator)
+        // P1: NMFMapView에 카메라·터치 델리게이트를 단다(deprecated `delegate` 대신). touchDelegate는 weak.
         mapView.addCameraDelegate(delegate: coordinator)
+        mapView.touchDelegate = coordinator
         // 초기 카메라는 여기서 1회만. updateUIView에서 카메라를 건드리면 리렌더링마다 원위치로 튄다(P2).
         mapView.moveCamera(Self.makeCameraUpdate(for: MapCameraMove.moveTo(self.initialCamera)))
         // 이미 있던 명령은 재생하지 않는다(지도를 다시 만들면 initialCamera부터 시작).
         coordinator.appliedCommandId = self.cameraCommand?.id
         self.applyInsets(to: mapView, coordinator: coordinator)
+        self.applyMarkers(to: mapView, coordinator: coordinator)
         // makeUIView(뷰 업데이트) 도중에 Observable 상태를 바꾸지 않도록 다음 런루프에서 알린다.
         DispatchQueue.main.async { [weak mapView, weak coordinator] in
             guard let mapView, let coordinator, !coordinator.isDismantled else {
@@ -46,13 +52,20 @@ struct NaverMapPlatformView: UIViewRepresentable {
 
     func updateUIView(_ uiView: NMFMapView, context: Context) {
         // 최신 클로저로 교체(오래된 캡처 방지).
-        context.coordinator.onCameraEvent = self.onCameraEvent
+        self.updateCallbacks(of: context.coordinator)
         self.applyInsets(to: uiView, coordinator: context.coordinator)
+        self.applyMarkers(to: uiView, coordinator: context.coordinator)
         self.applyCameraCommand(to: uiView, coordinator: context.coordinator)
     }
 
     static func dismantleUIView(_ uiView: NMFMapView, coordinator: Coordinator) {
         uiView.removeCameraDelegate(delegate: coordinator)
+        uiView.touchDelegate = nil
+        for marker in coordinator.sdkMarkers.values {
+            marker.mapView = nil
+        }
+        coordinator.sdkMarkers.removeAll()
+        coordinator.appliedMarkers.removeAll()
         coordinator.isDismantled = true
         // 뷰 업데이트 도중에 Observable 상태를 바꾸지 않도록 다음 런루프에서 알린다.
         let onCameraEvent = coordinator.onCameraEvent
@@ -70,6 +83,11 @@ extension NaverMapPlatformView {
         var appliedInsets: EdgeInsets?
         var appliedCommandId: Int?
         var onCameraEvent: (MapCameraEvent) -> Void = { _ in }
+        var onMarkerTap: (String) -> Void = { _ in }
+        var onMapTap: (MapCoordinate) -> Void = { _ in }
+        /// P4: id → SDK 마커 / 마지막으로 적용한 값.
+        var sdkMarkers: [String: NMFMarker] = [:]
+        var appliedMarkers: [String: MapMarker] = [:]
         /// dismantle 뒤 늦게 도착한 `.ready`를 막는다.
         var isDismantled = false
         /// `cameraIsChanging`에는 animated가 없어 시작(will) 시점 값을 재사용한다(Android `onCameraChange`와 의미 통일).
@@ -98,8 +116,72 @@ extension NaverMapPlatformView.Coordinator: NMFMapViewCameraDelegate {
     }
 }
 
+// MARK: - NMFMapViewTouchDelegate
+extension NaverMapPlatformView.Coordinator: NMFMapViewTouchDelegate {
+    func mapView(_ mapView: NMFMapView, didTapMap latlng: NMGLatLng, point: CGPoint) {
+        logger.info("Marker(iOS): 지도 탭 \(describeCamera(latitude: latlng.lat, longitude: latlng.lng, zoom: mapView.cameraPosition.zoom))")
+        self.onMapTap(MapCoordinate(latitude: latlng.lat, longitude: latlng.lng))
+    }
+}
+
 // MARK: - Method
 private extension NaverMapPlatformView {
+    func updateCallbacks(of coordinator: Coordinator) {
+        coordinator.onCameraEvent = self.onCameraEvent
+        coordinator.onMarkerTap = self.onMarkerTap
+        coordinator.onMapTap = self.onMapTap
+    }
+
+    /// P4: id 기준 diff. 바뀌지 않은 마커는 건드리지 않고, 바뀐 속성만 설정한다.
+    func applyMarkers(to mapView: NMFMapView, coordinator: Coordinator) {
+        let diff = MapMarkerDiff(applied: coordinator.appliedMarkers, markers: self.markers)
+        guard !diff.isEmpty else {
+            return
+        }
+        for id in diff.removedIds {
+            coordinator.sdkMarkers[id]?.mapView = nil
+            coordinator.sdkMarkers[id] = nil
+            coordinator.appliedMarkers[id] = nil
+        }
+        for marker in diff.added {
+            let sdkMarker = NMFMarker()
+            sdkMarker.position = NMGLatLng(lat: marker.coordinate.latitude, lng: marker.coordinate.longitude)
+            sdkMarker.captionText = marker.caption
+            sdkMarker.iconTintColor = Self.makeColor(marker)
+            let id = marker.id
+            // P5: true를 반환해 이벤트를 소비한다 → 지도 탭(didTapMap)으로 넘어가지 않는다.
+            sdkMarker.touchHandler = { [weak coordinator] _ in
+                logger.info("Marker(iOS): 마커 탭 id=\(id)")
+                coordinator?.onMarkerTap(id)
+                return true
+            }
+            sdkMarker.mapView = mapView
+            coordinator.sdkMarkers[id] = sdkMarker
+            coordinator.appliedMarkers[id] = marker
+        }
+        for update in diff.updated {
+            guard let sdkMarker = coordinator.sdkMarkers[update.new.id] else {
+                logger.error("Marker(iOS): 갱신 대상 SDK 마커 없음 id=\(update.new.id)")
+                continue
+            }
+            if update.old.coordinate != update.new.coordinate {
+                sdkMarker.position = NMGLatLng(lat: update.new.coordinate.latitude, lng: update.new.coordinate.longitude)
+            }
+            if update.old.caption != update.new.caption {
+                sdkMarker.captionText = update.new.caption
+            }
+            if update.old.tint != update.new.tint {
+                sdkMarker.iconTintColor = Self.makeColor(update.new)
+            }
+            coordinator.appliedMarkers[update.new.id] = update.new
+        }
+        logger.info("Marker(iOS): \(diff.logDescription(total: coordinator.sdkMarkers.count))")
+    }
+
+    static func makeColor(_ marker: MapMarker) -> UIColor {
+        UIColor(red: CGFloat(marker.red) / 255.0, green: CGFloat(marker.green) / 255.0, blue: CGFloat(marker.blue) / 255.0, alpha: 1.0)
+    }
+
     /// 값이 바뀐 경우에만 적용한다. leading/trailing → left/right (LTR 전제).
     func applyInsets(to mapView: NMFMapView, coordinator: Coordinator) {
         guard coordinator.appliedInsets != self.contentInsets else {
@@ -183,7 +265,10 @@ struct NaverMapPlatformView: View {
     let contentInsets: EdgeInsets
     let initialCamera: MapCamera
     let cameraCommand: MapCameraCommand?
+    let markers: [MapMarker]
     let onCameraEvent: (MapCameraEvent) -> Void
+    let onMarkerTap: (String) -> Void
+    let onMapTap: (MapCoordinate) -> Void
 
     // MARK: - View
     var body: some View {

@@ -19,8 +19,14 @@ struct NaverMapView: View {
     // MARK: - Properties
     /// 카메라 명령·초기 카메라·현재 카메라를 담는 공통 상태. 없으면 기본 카메라(서울시청)로만 표시한다.
     var state: NaverMapState? = nil
+    /// 지도에 표시할 마커. 호출 측 상태를 값으로 넘기면 플랫폼이 id 기준 diff로 반영한다(M5).
+    var markers: [MapMarker] = []
     /// `true`(기본)면 safe area까지 화면 끝을 채운다. `false`면 safe area 안쪽에만 그린다.
     var ignoresSafeArea = true
+    /// 마커 탭(마커 id). 마커 탭은 지도 탭으로 넘어가지 않는다(P5).
+    var onMarkerTap: ((String) -> Void)? = nil
+    /// 지도 빈 곳 탭(좌표).
+    var onMapTap: ((MapCoordinate) -> Void)? = nil
     var onLayoutChange: ((MapLayoutInfo) -> Void)? = nil
 
     // MARK: - View
@@ -53,11 +59,13 @@ private extension NaverMapView {
         let onCameraEvent: (MapCameraEvent) -> Void = { event in
             state?.handle(event)
         }
+        let onMarkerTap = self.onMarkerTap ?? { _ in }
+        let onMapTap = self.onMapTap ?? { _ in }
         if self.ignoresSafeArea {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, onCameraEvent: onCameraEvent)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, markers: self.markers, onCameraEvent: onCameraEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap)
                 .ignoresSafeArea()
         } else {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, onCameraEvent: onCameraEvent)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, markers: self.markers, onCameraEvent: onCameraEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap)
         }
     }
 }

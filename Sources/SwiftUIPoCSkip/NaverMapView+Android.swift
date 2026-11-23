@@ -19,6 +19,8 @@ import com.naver.maps.map.CameraUpdate
 import com.naver.maps.map.MapView
 import com.naver.maps.map.NaverMap
 import com.naver.maps.map.NaverMapOptions
+import com.naver.maps.map.overlay.Marker
+import com.naver.maps.map.overlay.Overlay
 
 /// Android 구현 (A안): transpiled Swift에서 `AndroidView`로 `MapView`를 직접 감싼다.
 struct NaverMapPlatformView: View {
@@ -29,13 +31,17 @@ struct NaverMapPlatformView: View {
     let initialCamera: MapCamera
     /// id가 바뀔 때만 한 번 적용한다(P3).
     let cameraCommand: MapCameraCommand?
+    /// id 기준 diff로 반영한다(M5, P4).
+    let markers: [MapMarker]
     /// 지도 → Swift 카메라 이벤트(M4).
     let onCameraEvent: (MapCameraEvent) -> Void
+    let onMarkerTap: (String) -> Void
+    let onMapTap: (MapCoordinate) -> Void
 
     // MARK: - View
     var body: some View {
         ComposeView { context in
-            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, onCameraEvent: self.onCameraEvent)
+            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, markers: self.markers, onCameraEvent: self.onCameraEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap)
         }
     }
 }
@@ -57,6 +63,11 @@ final class NaverMapAndroidState {
     var changeSequence = 0
     /// idle 합성 예약용. dispose 때 대기 중인 콜백을 모두 취소한다.
     let handler = Handler(Looper.getMainLooper())
+    /// P4: id → SDK 마커 / 마지막으로 적용한 값(M5).
+    var sdkMarkers: [String: Marker] = [:]
+    var appliedMarkers: [String: MapMarker] = [:]
+    /// 마지막으로 getMapAsync에 맡긴 마커 목록. recomposition마다 콜백을 등록하지 않기 위해 비교한다.
+    var requestedMarkers: [MapMarker]? = nil
     /// onDispose 이후 늦게 도착한 getMapAsync 콜백에서 리스너를 등록하지 않기 위한 표시.
     var isDisposed = false
 
@@ -73,7 +84,7 @@ final class NaverMapAndroidState {
 /// - 카메라 리스너(M4)는 생명주기 관찰자를 붙인 직후 `getMapAsync`로 한 번 등록하고, onDispose에서 해제한다.
 /// - onSaveInstanceState / onLowMemory 전달은 M11에서 다룬다.
 @Composable
-func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, onCameraEvent: (MapCameraEvent) -> Void) {
+func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, markers: [MapMarker], onCameraEvent: (MapCameraEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void) {
     let context = LocalContext.current
     let lifecycle = LocalLifecycleOwner.current.lifecycle
     // lifecycle이 바뀌면 이전 MapView는 onDispose에서 파괴되므로 새로 만든다(파괴된 뷰 재사용 방지).
@@ -87,6 +98,8 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
     let mapState = remember(mapView) { NaverMapAndroidState(appliedCommandId: cameraCommand?.id) }
     // 리스너는 한 번만 등록하므로, 재구성으로 바뀐 최신 콜백을 State로 읽는다(Compose 관용구).
     let currentOnCameraEvent = rememberUpdatedState(onCameraEvent)
+    let currentOnMarkerTap = rememberUpdatedState(onMarkerTap)
+    let currentOnMapTap = rememberUpdatedState(onMapTap)
 
     DisposableEffect(lifecycle, mapView) {
         let observer = LifecycleEventObserver { _, event in
@@ -110,15 +123,26 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
         // addObserver가 ON_CREATE까지 재생한 뒤라 getMapAsync를 불러도 된다.
         mapState.isDisposed = false
         mapView.getMapAsync { naverMap in
+            // onDispose 뒤에 늦게 도착한 콜백이면 아무것도 등록하지 않는다(M5 리뷰).
+            guard !mapState.isDisposed else {
+                return
+            }
             registerCameraListeners(on: naverMap, state: mapState) { event in
                 currentOnCameraEvent.value(event)
+            }
+            // 지도 빈 곳 탭(M5). 마커 클릭 리스너가 true를 반환하면 여기로 오지 않는다(P5).
+            naverMap.onMapClickListener = NaverMap.OnMapClickListener { _, latLng in
+                logger.info("Marker(Android): 지도 탭 \(describeCamera(latitude: latLng.latitude, longitude: latLng.longitude, zoom: naverMap.cameraPosition.zoom))")
+                currentOnMapTap.value(MapCoordinate(latitude: latLng.latitude, longitude: latLng.longitude))
             }
         }
 
         onDispose {
             mapState.isDisposed = true
             mapState.handler.removeCallbacksAndMessages(nil)
+            mapState.listenedMap?.onMapClickListener = nil
             unregisterCameraListeners(state: mapState)
+            removeAllMarkers(state: mapState)
             currentOnCameraEvent.value(MapCameraEvent.destroyed)
             lifecycle.removeObserver(observer)
             let state = lifecycle.currentState
@@ -148,6 +172,14 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
                 applyInsets(padding: padding, to: naverMap, state: mapState)
             }
         }
+        if mapState.requestedMarkers != markers {
+            mapState.requestedMarkers = markers
+            view.getMapAsync { naverMap in
+                applyMarkers(markers, to: naverMap, state: mapState) { id in
+                    currentOnMarkerTap.value(id)
+                }
+            }
+        }
         if let command = cameraCommand, mapState.appliedCommandId != command.id {
             mapState.appliedCommandId = command.id
             view.getMapAsync { naverMap in
@@ -155,6 +187,68 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
             }
         }
     })
+}
+
+/// P4: id 기준 diff. 바뀌지 않은 마커는 건드리지 않고, 바뀐 속성만 설정한다(M5).
+private func applyMarkers(_ markers: [MapMarker], to naverMap: NaverMap, state: NaverMapAndroidState, onMarkerTap: (String) -> Void) {
+    guard !state.isDisposed else {
+        return
+    }
+    let diff = MapMarkerDiff(applied: state.appliedMarkers, markers: markers)
+    guard !diff.isEmpty else {
+        return
+    }
+    for id in diff.removedIds {
+        state.sdkMarkers[id]?.map = nil
+        state.sdkMarkers[id] = nil
+        state.appliedMarkers[id] = nil
+    }
+    for marker in diff.added {
+        let sdkMarker = Marker()
+        sdkMarker.position = LatLng(marker.coordinate.latitude, marker.coordinate.longitude)
+        sdkMarker.captionText = marker.caption
+        sdkMarker.iconTintColor = makeColor(marker)
+        let id = marker.id
+        // P5: true를 반환해 이벤트를 소비한다 → 지도 클릭 리스너로 넘어가지 않는다.
+        sdkMarker.onClickListener = Overlay.OnClickListener { _ in
+            logger.info("Marker(Android): 마커 탭 id=\(id)")
+            onMarkerTap(id)
+            return true
+        }
+        sdkMarker.map = naverMap
+        state.sdkMarkers[id] = sdkMarker
+        state.appliedMarkers[id] = marker
+    }
+    for update in diff.updated {
+        guard let sdkMarker = state.sdkMarkers[update.new.id] else {
+            logger.error("Marker(Android): 갱신 대상 SDK 마커 없음 id=\(update.new.id)")
+            continue
+        }
+        if update.old.coordinate != update.new.coordinate {
+            sdkMarker.position = LatLng(update.new.coordinate.latitude, update.new.coordinate.longitude)
+        }
+        if update.old.caption != update.new.caption {
+            sdkMarker.captionText = update.new.caption
+        }
+        if update.old.tint != update.new.tint {
+            sdkMarker.iconTintColor = makeColor(update.new)
+        }
+        state.appliedMarkers[update.new.id] = update.new
+    }
+    logger.info("Marker(Android): \(diff.logDescription(total: state.sdkMarkers.count))")
+}
+
+private func removeAllMarkers(state: NaverMapAndroidState) {
+    for marker in state.sdkMarkers.values {
+        marker.map = nil
+    }
+    state.sdkMarkers.removeAll()
+    state.appliedMarkers.removeAll()
+    state.requestedMarkers = nil
+}
+
+private func makeColor(_ marker: MapMarker) -> Int {
+    android.graphics.Color.rgb(marker.red, marker.green, marker.blue)
 }
 
 /// 값이 바뀐 경우에만 콘텐츠 패딩과 로고 마진(기본값 + 패딩)을 적용한다.
