@@ -31,6 +31,7 @@ public final class SwiftUIPoCSkipAppDelegate : Sendable {
 
     public func onInit() {
         logger.debug("onInit")
+        NaverMapAuth.configure()
     }
 
     public func onLaunch() {
