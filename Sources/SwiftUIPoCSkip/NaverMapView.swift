@@ -17,6 +17,8 @@ struct MapLayoutInfo: Equatable {
 /// - 플랫폼 구현은 `NaverMapPlatformView`(`NaverMapView+iOS.swift` / `NaverMapView+Android.swift`)이다.
 struct NaverMapView: View {
     // MARK: - Properties
+    /// 카메라 명령·초기 카메라를 담는 공통 상태. 없으면 기본 카메라(서울시청)로만 표시한다.
+    var state: NaverMapState? = nil
     /// `true`(기본)면 safe area까지 화면 끝을 채운다. `false`면 safe area 안쪽에만 그린다.
     var ignoresSafeArea = true
     var onLayoutChange: ((MapLayoutInfo) -> Void)? = nil
@@ -43,11 +45,14 @@ struct NaverMapView: View {
 private extension NaverMapView {
     @ViewBuilder
     func platformMap(insets: EdgeInsets) -> some View {
+        // state의 프로퍼티를 body에서 읽어야 관찰이 등록되고, 명령이 바뀔 때 플랫폼 뷰가 갱신된다.
+        let initialCamera = self.state?.initialCamera ?? MapCamera.seoulCityHall
+        let cameraCommand = self.state?.cameraCommand
         if self.ignoresSafeArea {
-            NaverMapPlatformView(contentInsets: insets)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand)
                 .ignoresSafeArea()
         } else {
-            NaverMapPlatformView(contentInsets: insets)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand)
         }
     }
 }
