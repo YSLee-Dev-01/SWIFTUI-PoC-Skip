@@ -77,3 +77,6 @@ Carthage/Build/
 
 # Claude
 CLAUDE.md
+
+# Secrets (네이버 지도 NCP Key ID 등) — 템플릿은 docs/Secrets.swift.template
+Sources/SwiftUIPoCSkip/Secrets.swift
