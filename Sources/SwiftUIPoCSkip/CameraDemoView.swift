@@ -18,7 +18,8 @@ struct CameraPreset: Identifiable {
     ]
 }
 
-/// M3 데모: Swift 상태(`NaverMapState`)에서 카메라를 이동·줌·애니메이션으로 제어한다.
+/// M3·M4 데모: Swift 상태(`NaverMapState`)에서 카메라를 이동·줌·애니메이션으로 제어하고(M3),
+/// 지도에서 올라온 현재 카메라(실시간 / idle)·원인을 표시한다(M4).
 ///
 /// 컨트롤은 지도 위 `VStack`에 둔다(지도 위 overlay는 M10 범위).
 /// 시뮬레이터 자동 검증용으로 "자동 실행" 시나리오가 있다. iOS는 실행 인자 `-cameraDemoAutorun YES`로도 시작한다.
@@ -73,6 +74,7 @@ private extension CameraDemoView {
                 }
                 .buttonStyle(.bordered)
             }
+            CameraStatusView(state: self.mapState)
             HStack {
                 Text(self.commandCaption)
                     .font(.caption)
@@ -111,14 +113,16 @@ private extension CameraDemoView {
         }
         logger.info("Camera: 자동 실행 시작")
         let presets = CameraPreset.all
-        // 0. 지도(플랫폼 뷰)가 만들어지기 전에 보낸 명령은 재생하지 않으므로 잠시 기다린다(M3 리뷰).
-        guard await Self.wait(seconds: 0.5) else { return }
+        // 0. 지도(플랫폼 뷰)가 만들어지기 전에 보낸 명령은 재생하지 않으므로 준비 신호를 기다린다(M4: isMapReady).
+        guard await self.waitForMapReady() else { return }
         // 1. easing 이동
         self.mapState.move(to: presets[1].camera, animation: .easing, duration: 1.0)
         guard await Self.wait(seconds: 2.0) else { return }
-        // 2. 먼 거리 fly
+        // 2. 먼 거리 fly — 실시간 이벤트 수를 측정한다(M4 비용).
+        let countBeforeFly = self.mapState.changeEventCount
         self.mapState.move(to: presets[2].camera, animation: .fly, duration: 2.0)
         guard await Self.wait(seconds: 3.0) else { return }
+        logger.info("Camera: fly 2s 동안 changing 이벤트 \(self.mapState.changeEventCount - countBeforeFly)회")
         // 3. 줌 +2 linear
         self.mapState.zoom(by: 2.0, animation: .linear, duration: 0.5)
         guard await Self.wait(seconds: 1.5) else { return }
@@ -135,6 +139,20 @@ private extension CameraDemoView {
         logger.info("Camera: 자동 실행 끝")
     }
 
+    /// 지도 준비를 최대 5초 기다린다. 준비되면 true.
+    func waitForMapReady() async -> Bool {
+        var waited = 0
+        while !self.mapState.isMapReady {
+            guard waited < 50, await Self.wait(seconds: 0.1) else {
+                logger.error("Camera: 지도 준비 대기 실패(\(waited * 100)ms)")
+                return false
+            }
+            waited += 1
+        }
+        logger.info("Camera: 지도 준비 확인(대기 \(waited * 100)ms)")
+        return true
+    }
+
     /// 대기에 성공하면 true, Task가 취소되면 false.
     static func wait(seconds: Double) async -> Bool {
         do {
@@ -144,5 +162,32 @@ private extension CameraDemoView {
             logger.info("Camera: 자동 실행 취소 \(error)")
             return false
         }
+    }
+}
+
+/// M4: 지도 → Swift 상태 표시. `liveCamera`는 프레임마다 바뀌므로 이 작은 뷰에서만 읽는다(부모 재평가 최소화).
+struct CameraStatusView: View {
+    // MARK: - Properties
+    let state: NaverMapState
+
+    // MARK: - View
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("live \(Self.format(self.state.liveCamera)) · 이벤트 \(self.state.changeEventCount)")
+            Text("idle \(Self.format(self.state.camera))")
+            Text("\(self.state.isMoving ? "이동 중" : "정지") · 원인 \(self.state.lastChangeReason?.rawValue ?? "-") · \(self.state.isMapReady ? "ready" : "not ready")")
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Method
+private extension CameraStatusView {
+    static func format(_ camera: MapCamera) -> String {
+        let lat = (camera.target.latitude * 10000.0).rounded() / 10000.0
+        let lng = (camera.target.longitude * 10000.0).rounded() / 10000.0
+        let zoom = (camera.zoom * 100.0).rounded() / 100.0
+        return "\(lat), \(lng) z\(zoom)"
     }
 }
