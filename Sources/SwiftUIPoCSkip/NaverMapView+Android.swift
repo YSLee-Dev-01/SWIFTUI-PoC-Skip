@@ -3,6 +3,7 @@ import SwiftUI
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import java.util.ArrayList
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -20,10 +21,14 @@ import com.naver.maps.map.CameraUpdate
 import com.naver.maps.map.MapView
 import com.naver.maps.map.NaverMap
 import com.naver.maps.map.NaverMapOptions
+import com.naver.maps.map.overlay.CircleOverlay
 import com.naver.maps.map.overlay.InfoWindow
 import com.naver.maps.map.overlay.Marker
 import com.naver.maps.map.overlay.Overlay
 import com.naver.maps.map.overlay.OverlayImage
+import com.naver.maps.map.overlay.PathOverlay
+import com.naver.maps.map.overlay.PolygonOverlay
+import com.naver.maps.map.overlay.PolylineOverlay
 import com.naver.maps.map.util.MarkerIcons
 
 /// Android 구현 (A안): transpiled Swift에서 `AndroidView`로 `MapView`를 직접 감싼다.
@@ -37,6 +42,8 @@ struct NaverMapPlatformView: View {
     let cameraCommand: MapCameraCommand?
     /// id 기준 diff로 반영한다(M5, P4).
     let markers: [MapMarker]
+    /// M7 오버레이.
+    let overlays: [MapOverlay]
     /// 정보창을 열 마커 id(M6).
     let selectedMarkerId: String?
     /// 지도 → Swift 카메라 이벤트(M4).
@@ -48,7 +55,7 @@ struct NaverMapPlatformView: View {
     // MARK: - View
     var body: some View {
         ComposeView { context in
-            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, markers: self.markers, selectedMarkerId: self.selectedMarkerId, onCameraEvent: self.onCameraEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap, onInfoWindowTap: self.onInfoWindowTap)
+            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: self.onCameraEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap, onInfoWindowTap: self.onInfoWindowTap)
         }
     }
 }
@@ -99,6 +106,11 @@ final class NaverMapAndroidState {
     var requestedMarkers: [MapMarker]? = nil
     /// 마지막으로 getMapAsync에 맡긴 선택 id(M6).
     var requestedSelectedId: String? = nil
+    /// M7: id → SDK 오버레이 / 마지막으로 적용한 값 / 마지막으로 맡긴 목록 / 마지막으로 로그한 잘못된 형상.
+    var sdkOverlays: [String: Overlay] = [:]
+    var appliedOverlays: [String: MapOverlay] = [:]
+    var requestedOverlays: [MapOverlay]? = nil
+    var loggedInvalidOverlays: [String] = []
     /// 공통 에셋 이미지 캐시(이름 → 이미지).
     var assetImages: [String: OverlayImage] = [:]
     /// 공통 에셋의 화면 크기(px, [폭, 높이]). iOS와 같은 pt 크기가 되도록 계산해 둔다.
@@ -124,7 +136,7 @@ final class NaverMapAndroidState {
 /// - 카메라 리스너(M4)는 생명주기 관찰자를 붙인 직후 `getMapAsync`로 한 번 등록하고, onDispose에서 해제한다.
 /// - onSaveInstanceState / onLowMemory 전달은 M11에서 다룬다.
 @Composable
-func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, markers: [MapMarker], selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
+func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, markers: [MapMarker], overlays: [MapOverlay], selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
     let context = LocalContext.current
     let lifecycle = LocalLifecycleOwner.current.lifecycle
     // lifecycle이 바뀌면 이전 MapView는 onDispose에서 파괴되므로 새로 만든다(파괴된 뷰 재사용 방지).
@@ -187,6 +199,7 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
             mapState.openedInfoMarkerId = nil
             mapState.openedInfoText = nil
             removeAllMarkers(state: mapState)
+            removeAllOverlays(state: mapState)
             currentOnCameraEvent.value(MapCameraEvent.destroyed)
             lifecycle.removeObserver(observer)
             let state = lifecycle.currentState
@@ -228,6 +241,12 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
                 applyInfoWindow(selectedMarkerId: selectedMarkerId, state: mapState, context: context) { id in
                     currentOnInfoWindowTap.value(id)
                 }
+            }
+        }
+        if mapState.requestedOverlays != overlays {
+            mapState.requestedOverlays = overlays
+            view.getMapAsync { naverMap in
+                applyOverlays(overlays, to: naverMap, state: mapState, density: density)
             }
         }
         if let command = cameraCommand, mapState.appliedCommandId != command.id {
@@ -376,6 +395,148 @@ private func applyInfoWindow(selectedMarkerId: String?, state: NaverMapAndroidSt
     }
     state.openedInfoMarkerId = id
     state.openedInfoText = text
+}
+
+/// M7: id 기준 diff. 종류가 바뀌면 다시 만들고, 형상·스타일은 바뀐 쪽만 다시 설정한다.
+private func applyOverlays(_ overlays: [MapOverlay], to naverMap: NaverMap, state: NaverMapAndroidState, density: Double) {
+    guard !state.isDisposed else {
+        return
+    }
+    let diff = MapOverlayDiff(applied: state.appliedOverlays, overlays: overlays)
+    if diff.invalid != state.loggedInvalidOverlays {
+        state.loggedInvalidOverlays = diff.invalid
+        for message in diff.invalid {
+            logger.error("Overlay(Android): 잘못된 형상 건너뜀 \(message)")
+        }
+    }
+    guard !diff.isEmpty else {
+        return
+    }
+    for id in diff.removedIds {
+        state.sdkOverlays[id]?.map = nil
+        state.sdkOverlays[id] = nil
+        state.appliedOverlays[id] = nil
+    }
+    for overlay in diff.added {
+        let sdkOverlay = makeOverlay(overlay)
+        applyOverlayStyle(of: overlay, to: sdkOverlay, density: density)
+        sdkOverlay.map = naverMap
+        state.sdkOverlays[overlay.id] = sdkOverlay
+        state.appliedOverlays[overlay.id] = overlay
+    }
+    for update in diff.updated {
+        guard let sdkOverlay = state.sdkOverlays[update.new.id] else {
+            logger.error("Overlay(Android): 갱신 대상 SDK 오버레이 없음 id=\(update.new.id)")
+            continue
+        }
+        if update.isGeometryChanged {
+            applyOverlayGeometry(of: update.new, to: sdkOverlay)
+        }
+        if update.isStyleChanged {
+            applyOverlayStyle(of: update.new, to: sdkOverlay, density: density)
+        }
+        state.appliedOverlays[update.new.id] = update.new
+    }
+    logger.info("Overlay(Android): \(diff.logDescription(total: state.sdkOverlays.count))")
+}
+
+/// SDK 좌표 목록. Skip `Array.kotlin()`은 `MutableList<*>`(타입 소거)라, 타입이 맞는 `ArrayList<LatLng>`를 직접 채운다(M7).
+private func makeLatLngList(_ coordinates: [MapCoordinate]) -> ArrayList<LatLng> {
+    let list = ArrayList<LatLng>()
+    for coordinate in coordinates {
+        list.add(LatLng(coordinate.latitude, coordinate.longitude))
+    }
+    return list
+}
+
+/// 형상 검증(`MapOverlay.validationError`)을 통과한 값만 들어온다. Android 생성자·setCoords는 좌표가 부족하면 예외를 던진다.
+private func makeOverlay(_ overlay: MapOverlay) -> Overlay {
+    switch overlay.kind {
+    case .polyline:
+        let polyline = PolylineOverlay()
+        polyline.coords = makeLatLngList(overlay.coordinates)
+        return polyline
+    case .polygon:
+        let polygon = PolygonOverlay()
+        polygon.coords = makeLatLngList(overlay.coordinates)
+        return polygon
+    case .circle:
+        let circle = CircleOverlay()
+        circle.center = LatLng(overlay.coordinates[0].latitude, overlay.coordinates[0].longitude)
+        circle.radius = overlay.radius
+        return circle
+    case .path:
+        let path = PathOverlay()
+        path.coords = makeLatLngList(overlay.coordinates)
+        return path
+    }
+}
+
+private func applyOverlayGeometry(of overlay: MapOverlay, to sdkOverlay: Overlay) {
+    if let polyline = sdkOverlay as? PolylineOverlay {
+        polyline.coords = makeLatLngList(overlay.coordinates)
+    } else if let polygon = sdkOverlay as? PolygonOverlay {
+        polygon.coords = makeLatLngList(overlay.coordinates)
+    } else if let circle = sdkOverlay as? CircleOverlay {
+        circle.center = LatLng(overlay.coordinates[0].latitude, overlay.coordinates[0].longitude)
+        circle.radius = overlay.radius
+    } else if let path = sdkOverlay as? PathOverlay {
+        path.coords = makeLatLngList(overlay.coordinates)
+    }
+}
+
+/// 두께·패턴은 dp → px(반올림). 점선은 가변 인자(`int...`)에 배열 대신 개별 인자로 넘긴다(M7 결정 4).
+private func applyOverlayStyle(of overlay: MapOverlay, to sdkOverlay: Overlay, density: Double) {
+    let width = Int((overlay.strokeWidth * density).rounded())
+    let dash = Int((overlay.dash * density).rounded())
+    let gap = Int((overlay.gap * density).rounded())
+    let isDashed = overlay.dash > 0.0
+    if let polyline = sdkOverlay as? PolylineOverlay {
+        polyline.width = width
+        polyline.color = makeArgb(overlay.strokeColor)
+        if isDashed {
+            polyline.setPattern(dash, gap)
+        } else {
+            polyline.setPattern()
+        }
+        polyline.capType = PolylineOverlay.LineCap.Round
+        polyline.joinType = PolylineOverlay.LineJoin.Round
+    } else if let polygon = sdkOverlay as? PolygonOverlay {
+        polygon.color = makeArgb(overlay.fillColor)
+        polygon.outlineWidth = width
+        polygon.outlineColor = makeArgb(overlay.strokeColor)
+        if isDashed {
+            polygon.setOutlinePattern(dash, gap)
+        } else {
+            polygon.setOutlinePattern()
+        }
+    } else if let circle = sdkOverlay as? CircleOverlay {
+        circle.color = makeArgb(overlay.fillColor)
+        circle.outlineWidth = width
+        circle.outlineColor = makeArgb(overlay.strokeColor)
+    } else if let path = sdkOverlay as? PathOverlay {
+        path.width = width
+        path.outlineWidth = Int(density.rounded())
+        path.color = makeArgb(overlay.strokeColor)
+        path.outlineColor = android.graphics.Color.WHITE
+        path.passedColor = makeArgb(overlay.passedColor)
+        path.passedOutlineColor = android.graphics.Color.WHITE
+        path.progress = overlay.progress
+    }
+}
+
+private func makeArgb(_ color: MapColor) -> Int {
+    android.graphics.Color.argb(color.alpha255, color.red, color.green, color.blue)
+}
+
+private func removeAllOverlays(state: NaverMapAndroidState) {
+    for overlay in state.sdkOverlays.values {
+        overlay.map = nil
+    }
+    state.sdkOverlays.removeAll()
+    state.appliedOverlays.removeAll()
+    state.requestedOverlays = nil
+    state.loggedInvalidOverlays = []
 }
 
 private func removeAllMarkers(state: NaverMapAndroidState) {

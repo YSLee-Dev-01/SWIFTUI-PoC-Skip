@@ -14,6 +14,8 @@ struct NaverMapPlatformView: UIViewRepresentable {
     let cameraCommand: MapCameraCommand?
     /// id 기준 diff로 반영한다(M5, P4).
     let markers: [MapMarker]
+    /// 폴리라인·폴리곤·원·경로선(M7). id 기준 diff로 반영한다.
+    let overlays: [MapOverlay]
     /// 정보창을 열 마커 id(M6).
     let selectedMarkerId: String?
     /// 지도 → Swift 카메라 이벤트(M4).
@@ -44,6 +46,7 @@ struct NaverMapPlatformView: UIViewRepresentable {
         self.applyInsets(to: mapView, coordinator: coordinator)
         self.applyMarkers(to: mapView, coordinator: coordinator)
         self.applyInfoWindow(coordinator: coordinator)
+        self.applyOverlays(to: mapView, coordinator: coordinator)
         // makeUIView(뷰 업데이트) 도중에 Observable 상태를 바꾸지 않도록 다음 런루프에서 알린다.
         DispatchQueue.main.async { [weak mapView, weak coordinator] in
             guard let mapView, let coordinator, !coordinator.isDismantled else {
@@ -60,6 +63,7 @@ struct NaverMapPlatformView: UIViewRepresentable {
         self.applyInsets(to: uiView, coordinator: context.coordinator)
         self.applyMarkers(to: uiView, coordinator: context.coordinator)
         self.applyInfoWindow(coordinator: context.coordinator)
+        self.applyOverlays(to: uiView, coordinator: context.coordinator)
         self.applyCameraCommand(to: uiView, coordinator: context.coordinator)
     }
 
@@ -73,6 +77,12 @@ struct NaverMapPlatformView: UIViewRepresentable {
         }
         coordinator.sdkMarkers.removeAll()
         coordinator.appliedMarkers.removeAll()
+        for overlay in coordinator.sdkOverlays.values {
+            overlay.mapView = nil
+        }
+        coordinator.sdkOverlays.removeAll()
+        coordinator.appliedOverlays.removeAll()
+        coordinator.requestedOverlays = nil
         coordinator.isDismantled = true
         // 뷰 업데이트 도중에 Observable 상태를 바꾸지 않도록 다음 런루프에서 알린다.
         let onCameraEvent = coordinator.onCameraEvent
@@ -98,6 +108,12 @@ extension NaverMapPlatformView {
         var appliedMarkers: [String: MapMarker] = [:]
         /// 공통 에셋 이미지 캐시(이름 → 이미지). 같은 이미지를 마커마다 새로 만들지 않는다.
         var assetImages: [String: NMFOverlayImage] = [:]
+        /// M7: id → SDK 오버레이 / 마지막으로 적용한 값 / 마지막으로 로그한 잘못된 형상.
+        var sdkOverlays: [String: NMFOverlay] = [:]
+        var appliedOverlays: [String: MapOverlay] = [:]
+        var loggedInvalidOverlays: [String] = []
+        /// 마지막으로 diff를 계산한 목록. 같으면 diff를 건너뛴다(Android `requestedOverlays`와 같은 조건, M7 리뷰).
+        var requestedOverlays: [MapOverlay]?
         /// 지도 하나에 정보창 하나(M6). 텍스트는 dataSource의 title로 바꾸고 invalidate한다.
         let infoWindow = NMFInfoWindow()
         let infoTextSource = NMFInfoWindowDefaultTextSource.data()
@@ -162,6 +178,115 @@ private extension NaverMapPlatformView {
         coordinator.onMarkerTap = self.onMarkerTap
         coordinator.onMapTap = self.onMapTap
         coordinator.onInfoWindowTap = self.onInfoWindowTap
+    }
+
+    /// M7: id 기준 diff. 종류가 바뀌면 다시 만들고, 형상·스타일은 바뀐 쪽만 다시 설정한다.
+    func applyOverlays(to mapView: NMFMapView, coordinator: Coordinator) {
+        guard coordinator.requestedOverlays != self.overlays else {
+            return
+        }
+        coordinator.requestedOverlays = self.overlays
+        let diff = MapOverlayDiff(applied: coordinator.appliedOverlays, overlays: self.overlays)
+        if diff.invalid != coordinator.loggedInvalidOverlays {
+            coordinator.loggedInvalidOverlays = diff.invalid
+            for message in diff.invalid {
+                logger.error("Overlay(iOS): 잘못된 형상 건너뜀 \(message)")
+            }
+        }
+        guard !diff.isEmpty else {
+            return
+        }
+        for id in diff.removedIds {
+            coordinator.sdkOverlays[id]?.mapView = nil
+            coordinator.sdkOverlays[id] = nil
+            coordinator.appliedOverlays[id] = nil
+        }
+        for overlay in diff.added {
+            guard let sdkOverlay = Self.makeOverlay(overlay) else {
+                logger.error("Overlay(iOS): SDK 생성 실패 id=\(overlay.id) kind=\(overlay.kind.rawValue)")
+                continue
+            }
+            Self.applyStyle(of: overlay, to: sdkOverlay)
+            sdkOverlay.mapView = mapView
+            coordinator.sdkOverlays[overlay.id] = sdkOverlay
+            coordinator.appliedOverlays[overlay.id] = overlay
+        }
+        for update in diff.updated {
+            guard let sdkOverlay = coordinator.sdkOverlays[update.new.id] else {
+                logger.error("Overlay(iOS): 갱신 대상 SDK 오버레이 없음 id=\(update.new.id)")
+                continue
+            }
+            if update.isGeometryChanged {
+                Self.applyGeometry(of: update.new, to: sdkOverlay)
+            }
+            if update.isStyleChanged {
+                Self.applyStyle(of: update.new, to: sdkOverlay)
+            }
+            coordinator.appliedOverlays[update.new.id] = update.new
+        }
+        logger.info("Overlay(iOS): \(diff.logDescription(total: coordinator.sdkOverlays.count))")
+    }
+
+    static func makeOverlay(_ overlay: MapOverlay) -> NMFOverlay? {
+        let points = overlay.coordinates.map { NMGLatLng(lat: $0.latitude, lng: $0.longitude) }
+        switch overlay.kind {
+        case .polyline:
+            return NMFPolylineOverlay(points)
+        case .polygon:
+            return NMFPolygonOverlay(points)
+        case .circle:
+            return NMFCircleOverlay(points[0], radius: overlay.radius)
+        case .path:
+            return NMFPath(points: points)
+        }
+    }
+
+    static func applyGeometry(of overlay: MapOverlay, to sdkOverlay: NMFOverlay) {
+        let points = overlay.coordinates.map { NMGLatLng(lat: $0.latitude, lng: $0.longitude) }
+        if let polyline = sdkOverlay as? NMFPolylineOverlay {
+            polyline.line = NMGLineString(points: points)
+        } else if let polygon = sdkOverlay as? NMFPolygonOverlay {
+            polygon.polygon = NMGPolygon(ring: NMGLineString(points: points))
+        } else if let circle = sdkOverlay as? NMFCircleOverlay {
+            circle.center = points[0]
+            circle.radius = overlay.radius
+        } else if let path = sdkOverlay as? NMFPath {
+            path.path = NMGLineString(points: points)
+        }
+    }
+
+    /// 두께·패턴은 pt 그대로. 실선이면 패턴을 빈 배열로 **명시**한다(P9).
+    static func applyStyle(of overlay: MapOverlay, to sdkOverlay: NMFOverlay) {
+        let pattern: [NSNumber] = overlay.dash > 0.0 ? [NSNumber(value: overlay.dash), NSNumber(value: overlay.gap)] : []
+        if let polyline = sdkOverlay as? NMFPolylineOverlay {
+            polyline.width = overlay.strokeWidth
+            polyline.color = Self.makeUIColor(overlay.strokeColor)
+            polyline.pattern = pattern
+            polyline.capType = .round
+            polyline.joinType = .round
+        } else if let polygon = sdkOverlay as? NMFPolygonOverlay {
+            polygon.fillColor = Self.makeUIColor(overlay.fillColor)
+            // iOS 폴리곤 테두리는 NSUInteger(정수 pt)만 받는다(SDK 제약, M7). 원·폴리라인은 소수 pt 가능.
+            polygon.outlineWidth = UInt(overlay.strokeWidth.rounded())
+            polygon.outlineColor = Self.makeUIColor(overlay.strokeColor)
+            polygon.outlinePattern = pattern
+        } else if let circle = sdkOverlay as? NMFCircleOverlay {
+            circle.fillColor = Self.makeUIColor(overlay.fillColor)
+            circle.outlineWidth = overlay.strokeWidth
+            circle.outlineColor = Self.makeUIColor(overlay.strokeColor)
+        } else if let path = sdkOverlay as? NMFPath {
+            path.width = overlay.strokeWidth
+            path.outlineWidth = 1.0
+            path.color = Self.makeUIColor(overlay.strokeColor)
+            path.outlineColor = .white
+            path.passedColor = Self.makeUIColor(overlay.passedColor)
+            path.passedOutlineColor = .white
+            path.progress = overlay.progress
+        }
+    }
+
+    static func makeUIColor(_ color: MapColor) -> UIColor {
+        UIColor(red: CGFloat(color.red) / 255.0, green: CGFloat(color.green) / 255.0, blue: CGFloat(color.blue) / 255.0, alpha: CGFloat(color.alpha))
     }
 
     /// 선택 id·텍스트가 바뀌었을 때만 정보창을 열고 닫거나 다시 그린다(M6). 선택된 마커가 없으면 닫는다.
@@ -350,6 +475,7 @@ struct NaverMapPlatformView: View {
     let initialCamera: MapCamera
     let cameraCommand: MapCameraCommand?
     let markers: [MapMarker]
+    let overlays: [MapOverlay]
     let selectedMarkerId: String?
     let onCameraEvent: (MapCameraEvent) -> Void
     let onMarkerTap: (String) -> Void
