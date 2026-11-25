@@ -1,5 +1,6 @@
 #if SKIP
 import SwiftUI
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Composable
@@ -19,8 +20,11 @@ import com.naver.maps.map.CameraUpdate
 import com.naver.maps.map.MapView
 import com.naver.maps.map.NaverMap
 import com.naver.maps.map.NaverMapOptions
+import com.naver.maps.map.overlay.InfoWindow
 import com.naver.maps.map.overlay.Marker
 import com.naver.maps.map.overlay.Overlay
+import com.naver.maps.map.overlay.OverlayImage
+import com.naver.maps.map.util.MarkerIcons
 
 /// Android 구현 (A안): transpiled Swift에서 `AndroidView`로 `MapView`를 직접 감싼다.
 struct NaverMapPlatformView: View {
@@ -33,16 +37,41 @@ struct NaverMapPlatformView: View {
     let cameraCommand: MapCameraCommand?
     /// id 기준 diff로 반영한다(M5, P4).
     let markers: [MapMarker]
+    /// 정보창을 열 마커 id(M6).
+    let selectedMarkerId: String?
     /// 지도 → Swift 카메라 이벤트(M4).
     let onCameraEvent: (MapCameraEvent) -> Void
     let onMarkerTap: (String) -> Void
     let onMapTap: (MapCoordinate) -> Void
+    let onInfoWindowTap: (String) -> Void
 
     // MARK: - View
     var body: some View {
         ComposeView { context in
-            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, markers: self.markers, onCameraEvent: self.onCameraEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap)
+            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, markers: self.markers, selectedMarkerId: self.selectedMarkerId, onCameraEvent: self.onCameraEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap, onInfoWindowTap: self.onInfoWindowTap)
         }
+    }
+}
+
+/// 공통 `Resources/Module.xcassets`가 Android에서 놓이는 assets 경로(M6).
+/// **우회책**: Skip이 리소스를 `assets/<Kotlin 패키지 경로>/Resources/`에 그대로 복사하는 규칙(빌드 생성물에서 확인)에 의존한다.
+/// 모듈명이나 Skip 복사 규칙이 바뀌면 런타임에 `fromAsset`이 실패한다(컴파일 타임에 잡히지 않음 → 에러 로그 + 기본 아이콘).
+/// 이미지셋 안의 파일은 `<name>@3x.png` 한 장으로 둔다.
+private let skipAssetCatalogPath = "swift/uipo/cskip/Resources/Module.xcassets"
+
+/// 정보창 텍스트 어댑터(M6). SDK 추상 클래스 `InfoWindow.DefaultTextAdapter`를 transpiled Swift에서 상속한다(A안).
+final class NaverInfoTextAdapter: InfoWindow.DefaultTextAdapter {
+    // MARK: - Properties
+    var text = ""
+
+    // MARK: - Init
+    init(context: Context) {
+        super.init(context)
+    }
+
+    // MARK: - Method
+    override func getText(_ infoWindow: InfoWindow) -> CharSequence {
+        return self.text
     }
 }
 
@@ -68,6 +97,17 @@ final class NaverMapAndroidState {
     var appliedMarkers: [String: MapMarker] = [:]
     /// 마지막으로 getMapAsync에 맡긴 마커 목록. recomposition마다 콜백을 등록하지 않기 위해 비교한다.
     var requestedMarkers: [MapMarker]? = nil
+    /// 마지막으로 getMapAsync에 맡긴 선택 id(M6).
+    var requestedSelectedId: String? = nil
+    /// 공통 에셋 이미지 캐시(이름 → 이미지).
+    var assetImages: [String: OverlayImage] = [:]
+    /// 공통 에셋의 화면 크기(px, [폭, 높이]). iOS와 같은 pt 크기가 되도록 계산해 둔다.
+    var assetSizes: [String: [Int]] = [:]
+    /// 지도 하나에 정보창 하나(M6). 처음 열 때 만든다(Context 필요).
+    var infoWindow: InfoWindow? = nil
+    var infoAdapter: NaverInfoTextAdapter? = nil
+    var openedInfoMarkerId: String? = nil
+    var openedInfoText: String? = nil
     /// onDispose 이후 늦게 도착한 getMapAsync 콜백에서 리스너를 등록하지 않기 위한 표시.
     var isDisposed = false
 
@@ -84,7 +124,7 @@ final class NaverMapAndroidState {
 /// - 카메라 리스너(M4)는 생명주기 관찰자를 붙인 직후 `getMapAsync`로 한 번 등록하고, onDispose에서 해제한다.
 /// - onSaveInstanceState / onLowMemory 전달은 M11에서 다룬다.
 @Composable
-func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, markers: [MapMarker], onCameraEvent: (MapCameraEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void) {
+func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, markers: [MapMarker], selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
     let context = LocalContext.current
     let lifecycle = LocalLifecycleOwner.current.lifecycle
     // lifecycle이 바뀌면 이전 MapView는 onDispose에서 파괴되므로 새로 만든다(파괴된 뷰 재사용 방지).
@@ -100,6 +140,7 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
     let currentOnCameraEvent = rememberUpdatedState(onCameraEvent)
     let currentOnMarkerTap = rememberUpdatedState(onMarkerTap)
     let currentOnMapTap = rememberUpdatedState(onMapTap)
+    let currentOnInfoWindowTap = rememberUpdatedState(onInfoWindowTap)
 
     DisposableEffect(lifecycle, mapView) {
         let observer = LifecycleEventObserver { _, event in
@@ -142,6 +183,9 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
             mapState.handler.removeCallbacksAndMessages(nil)
             mapState.listenedMap?.onMapClickListener = nil
             unregisterCameraListeners(state: mapState)
+            mapState.infoWindow?.close()
+            mapState.openedInfoMarkerId = nil
+            mapState.openedInfoText = nil
             removeAllMarkers(state: mapState)
             currentOnCameraEvent.value(MapCameraEvent.destroyed)
             lifecycle.removeObserver(observer)
@@ -172,11 +216,17 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
                 applyInsets(padding: padding, to: naverMap, state: mapState)
             }
         }
-        if mapState.requestedMarkers != markers {
+        // 마커 diff → 정보창 순서로 적용한다(정보창은 SDK 마커가 있어야 열 수 있다).
+        if mapState.requestedMarkers != markers || mapState.requestedSelectedId != selectedMarkerId {
             mapState.requestedMarkers = markers
+            mapState.requestedSelectedId = selectedMarkerId
+            let context = view.context
             view.getMapAsync { naverMap in
-                applyMarkers(markers, to: naverMap, state: mapState) { id in
+                applyMarkers(markers, to: naverMap, state: mapState, context: context) { id in
                     currentOnMarkerTap.value(id)
+                }
+                applyInfoWindow(selectedMarkerId: selectedMarkerId, state: mapState, context: context) { id in
+                    currentOnInfoWindowTap.value(id)
                 }
             }
         }
@@ -190,7 +240,7 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
 }
 
 /// P4: id 기준 diff. 바뀌지 않은 마커는 건드리지 않고, 바뀐 속성만 설정한다(M5).
-private func applyMarkers(_ markers: [MapMarker], to naverMap: NaverMap, state: NaverMapAndroidState, onMarkerTap: (String) -> Void) {
+private func applyMarkers(_ markers: [MapMarker], to naverMap: NaverMap, state: NaverMapAndroidState, context: Context, onMarkerTap: (String) -> Void) {
     guard !state.isDisposed else {
         return
     }
@@ -207,7 +257,7 @@ private func applyMarkers(_ markers: [MapMarker], to naverMap: NaverMap, state: 
         let sdkMarker = Marker()
         sdkMarker.position = LatLng(marker.coordinate.latitude, marker.coordinate.longitude)
         sdkMarker.captionText = marker.caption
-        sdkMarker.iconTintColor = makeColor(marker)
+        applyIcon(of: marker, to: sdkMarker, state: state, context: context)
         let id = marker.id
         // P5: true를 반환해 이벤트를 소비한다 → 지도 클릭 리스너로 넘어가지 않는다.
         sdkMarker.onClickListener = Overlay.OnClickListener { _ in
@@ -230,12 +280,102 @@ private func applyMarkers(_ markers: [MapMarker], to naverMap: NaverMap, state: 
         if update.old.caption != update.new.caption {
             sdkMarker.captionText = update.new.caption
         }
-        if update.old.tint != update.new.tint {
-            sdkMarker.iconTintColor = makeColor(update.new)
+        if update.old.icon != update.new.icon || update.old.tint != update.new.tint {
+            applyIcon(of: update.new, to: sdkMarker, state: state, context: context)
         }
         state.appliedMarkers[update.new.id] = update.new
     }
     logger.info("Marker(Android): \(diff.logDescription(total: state.sdkMarkers.count))")
+}
+
+/// 아이콘·틴트 적용(M6). 틴트는 가산 혼합이라 `tinted`만 검정 아이콘 + 지정색, 나머지는 틴트를 지운다(0 = 투명).
+private func applyIcon(of marker: MapMarker, to sdkMarker: Marker, state: NaverMapAndroidState, context: Context) {
+    // 에셋에서 다른 아이콘으로 바뀔 때 직접 지정한 크기가 남지 않도록 먼저 되돌린다.
+    sdkMarker.width = Marker.SIZE_AUTO
+    sdkMarker.height = Marker.SIZE_AUTO
+    switch marker.icon {
+    case .sdkDefault:
+        sdkMarker.icon = Marker.DEFAULT_ICON
+        sdkMarker.iconTintColor = 0
+    case .tinted:
+        sdkMarker.icon = MarkerIcons.BLACK
+        sdkMarker.iconTintColor = makeColor(marker)
+    case .asset(let name):
+        if state.assetImages[name] == nil {
+            // Skip은 Resources/Module.xcassets를 assets/<패키지 경로>/Resources/ 아래에 그대로 복사한다(빌드 생성물에서 확인).
+            // 이미지셋 안의 파일 이름은 `<name>@3x.png` 규칙으로 둔다.
+            let path = "\(skipAssetCatalogPath)/\(name).imageset/\(name)@3x.png"
+            let image = OverlayImage.fromAsset(path)
+            state.assetImages[name] = image
+            // 비트맵 디코딩은 메인 스레드에서 이름당 1회(캐시). 큰 이미지·많은 종류면 M12에서 재검토한다.
+            // SDK는 fromAsset 비트맵을 원본 px 그대로 그린다(72px → 27.4dp, M6 측정). iOS는 @3x를 1/3 pt로 그리므로
+            // "px ÷ 3 × 화면 density"로 마커 크기를 직접 지정해 양쪽 크기를 맞춘다.
+            let density = Double(context.resources.displayMetrics.density)
+            if let bitmap = image.getBitmap(context) {
+                let width = Int((Double(bitmap.width) / 3.0 * density).rounded())
+                let height = Int((Double(bitmap.height) / 3.0 * density).rounded())
+                state.assetSizes[name] = [width, height]
+                logger.info("Marker(Android): 에셋 \(name) 비트맵 \(bitmap.width)x\(bitmap.height)px → 마커 \(width)x\(height)px (\(Double(width) / density)x\(Double(height) / density)dp)")
+            } else {
+                logger.error("Marker(Android): 에셋 \(name) 비트맵을 읽지 못함 path=\(path)")
+            }
+        }
+        sdkMarker.icon = state.assetImages[name] ?? Marker.DEFAULT_ICON
+        sdkMarker.iconTintColor = 0
+        if let size = state.assetSizes[name] {
+            sdkMarker.width = size[0]
+            sdkMarker.height = size[1]
+        }
+    }
+}
+
+/// 선택 id·텍스트가 바뀌었을 때만 정보창을 열고 닫거나 다시 그린다(M6). 선택된 마커가 없으면 닫는다.
+private func applyInfoWindow(selectedMarkerId: String?, state: NaverMapAndroidState, context: Context, onInfoWindowTap: (String) -> Void) {
+    guard !state.isDisposed else {
+        return
+    }
+    var targetId: String? = nil
+    if let id = selectedMarkerId, state.sdkMarkers[id] != nil {
+        targetId = id
+    }
+    var text: String? = nil
+    if let id = targetId {
+        text = state.appliedMarkers[id]?.infoWindowText
+    }
+    guard targetId != state.openedInfoMarkerId || text != state.openedInfoText else {
+        return
+    }
+    guard let id = targetId, let sdkMarker = state.sdkMarkers[id], let text else {
+        state.infoWindow?.close()
+        logger.info("InfoWindow(Android): 닫힘 (이전 id=\(state.openedInfoMarkerId ?? "-"))")
+        state.openedInfoMarkerId = nil
+        state.openedInfoText = nil
+        return
+    }
+    let adapter = state.infoAdapter ?? NaverInfoTextAdapter(context: context)
+    let infoWindow = state.infoWindow ?? InfoWindow(adapter)
+    if state.infoWindow == nil {
+        // 정보창 탭은 소비해 지도 탭으로 넘기지 않는다.
+        infoWindow.onClickListener = Overlay.OnClickListener { _ in
+            if let openedId = state.openedInfoMarkerId {
+                logger.info("InfoWindow(Android): 탭 id=\(openedId)")
+                onInfoWindowTap(openedId)
+            }
+            return true
+        }
+        state.infoAdapter = adapter
+        state.infoWindow = infoWindow
+    }
+    adapter.text = text
+    if state.openedInfoMarkerId == id {
+        infoWindow.invalidate()
+        logger.info("InfoWindow(Android): 텍스트 갱신 id=\(id) text=\(text)")
+    } else {
+        infoWindow.open(sdkMarker)
+        logger.info("InfoWindow(Android): 열림 id=\(id) text=\(text)")
+    }
+    state.openedInfoMarkerId = id
+    state.openedInfoText = text
 }
 
 private func removeAllMarkers(state: NaverMapAndroidState) {
@@ -245,6 +385,7 @@ private func removeAllMarkers(state: NaverMapAndroidState) {
     state.sdkMarkers.removeAll()
     state.appliedMarkers.removeAll()
     state.requestedMarkers = nil
+    state.requestedSelectedId = nil
 }
 
 private func makeColor(_ marker: MapMarker) -> Int {

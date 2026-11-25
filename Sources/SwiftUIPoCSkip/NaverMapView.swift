@@ -27,6 +27,10 @@ struct NaverMapView: View {
     var onMarkerTap: ((String) -> Void)? = nil
     /// 지도 빈 곳 탭(좌표).
     var onMapTap: ((MapCoordinate) -> Void)? = nil
+    /// 정보창을 열 마커 id. nil이면 닫는다(M6). 해당 마커가 목록에 없으면 닫는다.
+    var selectedMarkerId: String? = nil
+    /// 정보창 탭(마커 id). 지도 탭으로 넘어가지 않는다.
+    var onInfoWindowTap: ((String) -> Void)? = nil
     var onLayoutChange: ((MapLayoutInfo) -> Void)? = nil
 
     // MARK: - View
@@ -61,11 +65,12 @@ private extension NaverMapView {
         }
         let onMarkerTap = self.onMarkerTap ?? { _ in }
         let onMapTap = self.onMapTap ?? { _ in }
+        let onInfoWindowTap = self.onInfoWindowTap ?? { _ in }
         if self.ignoresSafeArea {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, markers: self.markers, onCameraEvent: onCameraEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, markers: self.markers, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
                 .ignoresSafeArea()
         } else {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, markers: self.markers, onCameraEvent: onCameraEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, markers: self.markers, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
         }
     }
 }

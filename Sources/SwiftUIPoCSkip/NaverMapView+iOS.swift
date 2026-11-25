@@ -14,10 +14,13 @@ struct NaverMapPlatformView: UIViewRepresentable {
     let cameraCommand: MapCameraCommand?
     /// id 기준 diff로 반영한다(M5, P4).
     let markers: [MapMarker]
+    /// 정보창을 열 마커 id(M6).
+    let selectedMarkerId: String?
     /// 지도 → Swift 카메라 이벤트(M4).
     let onCameraEvent: (MapCameraEvent) -> Void
     let onMarkerTap: (String) -> Void
     let onMapTap: (MapCoordinate) -> Void
+    let onInfoWindowTap: (String) -> Void
 
     // MARK: - Life Cycle
     func makeCoordinator() -> Coordinator {
@@ -40,6 +43,7 @@ struct NaverMapPlatformView: UIViewRepresentable {
         coordinator.appliedCommandId = self.cameraCommand?.id
         self.applyInsets(to: mapView, coordinator: coordinator)
         self.applyMarkers(to: mapView, coordinator: coordinator)
+        self.applyInfoWindow(coordinator: coordinator)
         // makeUIView(뷰 업데이트) 도중에 Observable 상태를 바꾸지 않도록 다음 런루프에서 알린다.
         DispatchQueue.main.async { [weak mapView, weak coordinator] in
             guard let mapView, let coordinator, !coordinator.isDismantled else {
@@ -55,12 +59,15 @@ struct NaverMapPlatformView: UIViewRepresentable {
         self.updateCallbacks(of: context.coordinator)
         self.applyInsets(to: uiView, coordinator: context.coordinator)
         self.applyMarkers(to: uiView, coordinator: context.coordinator)
+        self.applyInfoWindow(coordinator: context.coordinator)
         self.applyCameraCommand(to: uiView, coordinator: context.coordinator)
     }
 
     static func dismantleUIView(_ uiView: NMFMapView, coordinator: Coordinator) {
         uiView.removeCameraDelegate(delegate: coordinator)
         uiView.touchDelegate = nil
+        coordinator.infoWindow.close()
+        coordinator.openedInfoMarkerId = nil
         for marker in coordinator.sdkMarkers.values {
             marker.mapView = nil
         }
@@ -77,6 +84,7 @@ struct NaverMapPlatformView: UIViewRepresentable {
 
 // MARK: - Coordinator
 extension NaverMapPlatformView {
+    @MainActor
     final class Coordinator: NSObject {
         // MARK: - Properties
         var defaultLogoMargin: UIEdgeInsets = .zero
@@ -88,10 +96,33 @@ extension NaverMapPlatformView {
         /// P4: id → SDK 마커 / 마지막으로 적용한 값.
         var sdkMarkers: [String: NMFMarker] = [:]
         var appliedMarkers: [String: MapMarker] = [:]
+        /// 공통 에셋 이미지 캐시(이름 → 이미지). 같은 이미지를 마커마다 새로 만들지 않는다.
+        var assetImages: [String: NMFOverlayImage] = [:]
+        /// 지도 하나에 정보창 하나(M6). 텍스트는 dataSource의 title로 바꾸고 invalidate한다.
+        let infoWindow = NMFInfoWindow()
+        let infoTextSource = NMFInfoWindowDefaultTextSource.data()
+        var openedInfoMarkerId: String?
+        var openedInfoText: String?
+        var onInfoWindowTap: (String) -> Void = { _ in }
         /// dismantle 뒤 늦게 도착한 `.ready`를 막는다.
         var isDismantled = false
         /// `cameraIsChanging`에는 animated가 없어 시작(will) 시점 값을 재사용한다(Android `onCameraChange`와 의미 통일).
         var isAnimatedChange = false
+
+        // MARK: - Init
+        override init() {
+            super.init()
+            self.infoWindow.dataSource = self.infoTextSource
+            // 정보창 탭은 소비해 지도 탭으로 넘기지 않는다.
+            self.infoWindow.touchHandler = { [weak self] _ in
+                guard let self, let id = self.openedInfoMarkerId else {
+                    return true
+                }
+                logger.info("InfoWindow(iOS): 탭 id=\(id)")
+                self.onInfoWindowTap(id)
+                return true
+            }
+        }
     }
 }
 
@@ -130,6 +161,59 @@ private extension NaverMapPlatformView {
         coordinator.onCameraEvent = self.onCameraEvent
         coordinator.onMarkerTap = self.onMarkerTap
         coordinator.onMapTap = self.onMapTap
+        coordinator.onInfoWindowTap = self.onInfoWindowTap
+    }
+
+    /// 선택 id·텍스트가 바뀌었을 때만 정보창을 열고 닫거나 다시 그린다(M6). 선택된 마커가 없으면 닫는다.
+    func applyInfoWindow(coordinator: Coordinator) {
+        var targetId: String?
+        if let id = self.selectedMarkerId, coordinator.sdkMarkers[id] != nil {
+            targetId = id
+        }
+        let text = targetId.flatMap { coordinator.appliedMarkers[$0]?.infoWindowText }
+        guard targetId != coordinator.openedInfoMarkerId || text != coordinator.openedInfoText else {
+            return
+        }
+        guard let id = targetId, let sdkMarker = coordinator.sdkMarkers[id], let text else {
+            coordinator.infoWindow.close()
+            logger.info("InfoWindow(iOS): 닫힘 (이전 id=\(coordinator.openedInfoMarkerId ?? "-"))")
+            coordinator.openedInfoMarkerId = nil
+            coordinator.openedInfoText = nil
+            return
+        }
+        coordinator.infoTextSource.title = text
+        if coordinator.openedInfoMarkerId == id {
+            coordinator.infoWindow.invalidate()
+            logger.info("InfoWindow(iOS): 텍스트 갱신 id=\(id) text=\(text)")
+        } else {
+            coordinator.infoWindow.open(with: sdkMarker)
+            logger.info("InfoWindow(iOS): 열림 id=\(id) text=\(text)")
+        }
+        coordinator.openedInfoMarkerId = id
+        coordinator.openedInfoText = text
+    }
+
+    /// 아이콘·틴트 적용(M6). 틴트는 가산 혼합이라 `tinted`만 검정 아이콘 + 지정색, 나머지는 틴트를 지운다.
+    static func applyIcon(of marker: MapMarker, to sdkMarker: NMFMarker, coordinator: Coordinator) {
+        switch marker.icon {
+        case .sdkDefault:
+            sdkMarker.iconImage = NMF_MARKER_IMAGE_DEFAULT
+            sdkMarker.iconTintColor = .clear
+        case .tinted:
+            sdkMarker.iconImage = NMF_MARKER_IMAGE_BLACK
+            sdkMarker.iconTintColor = Self.makeColor(marker)
+        case .asset(let name):
+            let image = coordinator.assetImages[name] ?? NMFOverlayImage(name: name, in: Bundle.module)
+            if coordinator.assetImages[name] == nil {
+                coordinator.assetImages[name] = image
+                if image.imageWidth == 0 {
+                    logger.error("Marker(iOS): 에셋 \(name)을 찾지 못함(크기 0)")
+                }
+                logger.info("Marker(iOS): 에셋 \(name) 크기 \(image.imageWidth)x\(image.imageHeight)pt scale=\(image.imageScale)")
+            }
+            sdkMarker.iconImage = image
+            sdkMarker.iconTintColor = .clear
+        }
     }
 
     /// P4: id 기준 diff. 바뀌지 않은 마커는 건드리지 않고, 바뀐 속성만 설정한다.
@@ -147,7 +231,7 @@ private extension NaverMapPlatformView {
             let sdkMarker = NMFMarker()
             sdkMarker.position = NMGLatLng(lat: marker.coordinate.latitude, lng: marker.coordinate.longitude)
             sdkMarker.captionText = marker.caption
-            sdkMarker.iconTintColor = Self.makeColor(marker)
+            Self.applyIcon(of: marker, to: sdkMarker, coordinator: coordinator)
             let id = marker.id
             // P5: true를 반환해 이벤트를 소비한다 → 지도 탭(didTapMap)으로 넘어가지 않는다.
             sdkMarker.touchHandler = { [weak coordinator] _ in
@@ -170,8 +254,8 @@ private extension NaverMapPlatformView {
             if update.old.caption != update.new.caption {
                 sdkMarker.captionText = update.new.caption
             }
-            if update.old.tint != update.new.tint {
-                sdkMarker.iconTintColor = Self.makeColor(update.new)
+            if update.old.icon != update.new.icon || update.old.tint != update.new.tint {
+                Self.applyIcon(of: update.new, to: sdkMarker, coordinator: coordinator)
             }
             coordinator.appliedMarkers[update.new.id] = update.new
         }
@@ -266,9 +350,11 @@ struct NaverMapPlatformView: View {
     let initialCamera: MapCamera
     let cameraCommand: MapCameraCommand?
     let markers: [MapMarker]
+    let selectedMarkerId: String?
     let onCameraEvent: (MapCameraEvent) -> Void
     let onMarkerTap: (String) -> Void
     let onMapTap: (MapCoordinate) -> Void
+    let onInfoWindowTap: (String) -> Void
 
     // MARK: - View
     var body: some View {
