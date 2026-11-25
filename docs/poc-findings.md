@@ -11,7 +11,7 @@
 | M4 | 기본 | 지도 → Swift 상태: 카메라 변경 이벤트로 중심 좌표·줌 반영 | ⚠️ | `MapCameraEvent`(ready/changing/idle/destroyed) → `NaverMapState`(`camera` idle + `liveCamera` 실시간 + 원인). 7개 명령 idle 값 양쪽 완전 일치, gesture/control/developer 원인 일치. Android는 리사이즈(회전) 시 `onCameraIdle` 누락을 100ms 합성으로 우회 |
 | M5 | 기본 | 마커 추가/삭제/갱신, 탭 이벤트 → SwiftUI 상태·sheet | ✅ | `NaverMapView(markers:onMarkerTap:onMapTap:)` + 공통 `MapMarkerDiff`(id 기준). 8단계 시나리오 diff 로그 양쪽 완전 일치, 마커 탭 → sheet → 수정/삭제 왕복, 마커 탭 소비(P5) 확인. 트랜스파일 문제 0건 |
 | M6 | 기본 | 정보창, 커스텀 마커 이미지 (공통 에셋 사용 가능 여부) | ⚠️ | 검정 아이콘 + 틴트로 지정색과 픽셀 오차 0. 공통 `Module.xcassets` 에셋 하나를 양쪽에서 사용(Android는 Skip 에셋 경로 의존 + 크기 보정 우회). 정보창 열기·닫기·텍스트 갱신·탭이 `selectedMarkerId`로 동작하고 15단계 로그 양쪽 일치. 정보창 탭 → sheet 양쪽 확인 |
-| M7 | 실사용 | 오버레이: 폴리라인/폴리곤/원/경로선 | ⬜ | |
+| M7 | 실사용 | 오버레이: 폴리라인/폴리곤/원/경로선 | ✅ | `NaverMapView(overlays:)` + 공통 `MapOverlayDiff`. 15단계 로그 양쪽 글자 단위 동일, 두께 6±0.3, 반투명 합성색 차이 0~1, 점선·경로선 진척률 일치. 첫 빌드부터 런타임 문제 0건 |
 | M8 | 실사용 | 현위치 표시 + 권한 요청 흐름 (LocationTrackingMode) | ⬜ | |
 | M9 | 실사용 | 지도 유형·레이어·야간 모드(다크 모드 연동)·기본 UI 컨트롤 | ⬜ | |
 | M10 | 실사용 | SwiftUI 조합: ZStack 오버레이 UI, NavigationStack push/pop, TabView 전환, sheet, 스크롤 제스처 충돌 | ⬜ | |
@@ -45,3 +45,6 @@
 | M6 | Android `fromAsset` 비트맵이 원본 px로 그려져 iOS보다 약 14% 크다 | SDK 차이 | 우회: 마커 크기 px÷3×density |
 | M6 | Kotlin companion static은 선언 순서대로 초기화 → 뒤에 선언된 static 참조 시 NPE(앱 시작 크래시, iOS는 정상) | Skip 한계 | 선언 순서로 해결. 컴파일 타임에 안 잡힘 |
 | M6 | 정보창 기본 스타일(크기·글자)이 플랫폼마다 다르다 | SDK 차이 | 기록만 |
+| M7 | iOS 폴리곤 테두리는 정수 pt만 받는다(원·폴리라인은 소수 가능) | SDK 한계 | 정수 두께 사용 |
+| M7 | Android `setPattern(int...)` 가변 인자에 Swift 배열을 펼쳐 넘길 수 없다 / Skip `Array.kotlin()`은 `MutableList<*>` | Skip 한계 | 점선 dash/gap 한 쌍 + 개별 인자, `ArrayList<LatLng>` 직접 생성 |
+| M7 | (관찰) Android 데모 상단 bordered 버튼 아래쪽이 지도에 가려 보임 | 미분류 | M10에서 확인 |
