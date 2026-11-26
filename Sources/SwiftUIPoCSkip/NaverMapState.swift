@@ -25,6 +25,15 @@ final class NaverMapState {
     private(set) var visibleBounds: MapBounds?
     /// 검증용: 받은 `changing` 이벤트 수.
     private(set) var changeEventCount = 0
+    /// M8: 현위치 모드 명령(토큰). 실제 모드는 `locationTrackingMode`로 받는다.
+    private(set) var locationCommand: MapLocationCommand?
+    /// SDK가 보고한 실제 현위치 모드.
+    private(set) var locationTrackingMode = MapLocationTrackingMode.none
+    private(set) var locationAuthorization = MapLocationAuthorization.notDetermined
+    /// 마지막으로 받은 사용자 위치. 위치가 바뀔 때마다 갱신되므로 무거운 뷰에서 읽지 않는다.
+    private(set) var userLocation: MapUserLocation?
+    /// 검증용: 받은 위치 갱신 수.
+    private(set) var locationUpdateCount = 0
 
     // MARK: - Init
     init(initialCamera: MapCamera = MapCamera.seoulCityHall) {
@@ -40,6 +49,40 @@ final class NaverMapState {
 
     func zoom(by delta: Double, animation: MapCameraAnimation = .easing, duration: Double = 0.3) {
         self.send(MapCameraMove.zoomBy(delta), animation: animation, duration: duration)
+    }
+
+    /// 현위치 모드를 요청한다(M8). 권한이 없으면 플랫폼이 먼저 권한을 요청하고, 허용된 뒤에 적용한다.
+    func setLocationTracking(_ mode: MapLocationTrackingMode) {
+        let nextId = (self.locationCommand?.id ?? 0) + 1
+        self.locationCommand = MapLocationCommand(id: nextId, mode: mode)
+        logger.info("Location: 명령 id=\(nextId) mode=\(mode.rawValue)")
+    }
+
+    /// 플랫폼 지도 구현이 호출한다(M8). 메인 스레드 전제.
+    func handleLocation(_ event: MapLocationEvent) {
+        switch event {
+        case .authorizationChanged(let authorization):
+            guard self.locationAuthorization != authorization else {
+                return
+            }
+            self.locationAuthorization = authorization
+            logger.info("Location: 권한 \(authorization.rawValue)")
+        case .trackingModeChanged(let mode):
+            guard self.locationTrackingMode != mode else {
+                return
+            }
+            self.locationTrackingMode = mode
+            logger.info("Location: 모드 \(mode.rawValue)")
+        case .locationUpdated(let location):
+            self.locationUpdateCount += 1
+            // 위치가 바뀔 때만 로그를 남긴다(같은 위치 반복 갱신은 개수만 센다).
+            if self.userLocation?.coordinate != location.coordinate {
+                // iOS OSLog는 Double 보간을 %f(37.497900)로 찍는다 → 문자열을 먼저 만들어 Android 로그와 맞춘다.
+                let description = "\(describeCamera(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude, zoom: 0.0)) accuracy=\(Int(location.accuracy))"
+                logger.info("Location: 위치 \(description) 누적=\(self.locationUpdateCount)")
+            }
+            self.userLocation = location
+        }
     }
 
     /// 플랫폼 지도 구현이 호출한다. 메인 스레드에서 불린다고 전제한다(양쪽 SDK 콜백은 메인 스레드).
@@ -70,6 +113,9 @@ final class NaverMapState {
             // 해제 구간에 보낸 명령은 새 지도에 재생되지 않으므로 ready를 내린다(M4 리뷰).
             self.isMapReady = false
             self.isMoving = false
+            // 새 지도는 현위치 모드 none으로 시작한다(명령은 재생하지 않는다, M8).
+            self.locationTrackingMode = .none
+            self.userLocation = nil
             logger.info("Camera: 지도 해제")
         }
     }

@@ -1,5 +1,6 @@
 #if !SKIP
 #if canImport(NMapsMap)
+import CoreLocation
 @preconcurrency import NMapsMap
 import SwiftUI
 
@@ -12,6 +13,8 @@ struct NaverMapPlatformView: UIViewRepresentable {
     let initialCamera: MapCamera
     /// id가 바뀔 때만 한 번 적용한다(P3).
     let cameraCommand: MapCameraCommand?
+    /// 현위치 모드 명령(M8). id가 바뀔 때만 한 번 적용한다.
+    let locationCommand: MapLocationCommand?
     /// id 기준 diff로 반영한다(M5, P4).
     let markers: [MapMarker]
     /// 폴리라인·폴리곤·원·경로선(M7). id 기준 diff로 반영한다.
@@ -20,6 +23,8 @@ struct NaverMapPlatformView: UIViewRepresentable {
     let selectedMarkerId: String?
     /// 지도 → Swift 카메라 이벤트(M4).
     let onCameraEvent: (MapCameraEvent) -> Void
+    /// 지도 → Swift 현위치 이벤트(M8).
+    let onLocationEvent: (MapLocationEvent) -> Void
     let onMarkerTap: (String) -> Void
     let onMapTap: (MapCoordinate) -> Void
     let onInfoWindowTap: (String) -> Void
@@ -39,10 +44,20 @@ struct NaverMapPlatformView: UIViewRepresentable {
         // P1: NMFMapView에 카메라·터치 델리게이트를 단다(deprecated `delegate` 대신). touchDelegate는 weak.
         mapView.addCameraDelegate(delegate: coordinator)
         mapView.touchDelegate = coordinator
+        // M8: 모드 변경(SDK의 자동 전환 포함)은 option delegate로, 위치는 SDK 공유 위치 관리자로 받는다.
+        mapView.addOptionDelegate(delegate: coordinator)
+        NMFLocationManager.sharedInstance().add(coordinator)
+        coordinator.mapView = mapView
+        coordinator.authorizationObserver.onChange = { [weak coordinator] in
+            coordinator?.reportAuthorization()
+            coordinator?.resolvePendingTrackingMode()
+        }
+        coordinator.locationManager.delegate = coordinator.authorizationObserver
         // 초기 카메라는 여기서 1회만. updateUIView에서 카메라를 건드리면 리렌더링마다 원위치로 튄다(P2).
         mapView.moveCamera(Self.makeCameraUpdate(for: MapCameraMove.moveTo(self.initialCamera)))
         // 이미 있던 명령은 재생하지 않는다(지도를 다시 만들면 initialCamera부터 시작).
         coordinator.appliedCommandId = self.cameraCommand?.id
+        coordinator.appliedLocationCommandId = self.locationCommand?.id
         self.applyInsets(to: mapView, coordinator: coordinator)
         self.applyMarkers(to: mapView, coordinator: coordinator)
         self.applyInfoWindow(coordinator: coordinator)
@@ -53,6 +68,7 @@ struct NaverMapPlatformView: UIViewRepresentable {
                 return
             }
             coordinator.onCameraEvent(.ready(Self.makeCamera(from: mapView.cameraPosition)))
+            coordinator.reportAuthorization()
         }
         return mapView
     }
@@ -65,11 +81,18 @@ struct NaverMapPlatformView: UIViewRepresentable {
         self.applyInfoWindow(coordinator: context.coordinator)
         self.applyOverlays(to: uiView, coordinator: context.coordinator)
         self.applyCameraCommand(to: uiView, coordinator: context.coordinator)
+        self.applyLocationCommand(to: uiView, coordinator: context.coordinator)
     }
 
     static func dismantleUIView(_ uiView: NMFMapView, coordinator: Coordinator) {
         uiView.removeCameraDelegate(delegate: coordinator)
         uiView.touchDelegate = nil
+        uiView.removeOptionDelegate(delegate: coordinator)
+        NMFLocationManager.sharedInstance().remove(coordinator)
+        uiView.positionMode = .disabled
+        coordinator.locationManager.delegate = nil
+        coordinator.pendingTrackingMode = nil
+        coordinator.mapView = nil
         coordinator.infoWindow.close()
         coordinator.openedInfoMarkerId = nil
         for marker in coordinator.sdkMarkers.values {
@@ -101,6 +124,7 @@ extension NaverMapPlatformView {
         var appliedInsets: EdgeInsets?
         var appliedCommandId: Int?
         var onCameraEvent: (MapCameraEvent) -> Void = { _ in }
+        var onLocationEvent: (MapLocationEvent) -> Void = { _ in }
         var onMarkerTap: (String) -> Void = { _ in }
         var onMapTap: (MapCoordinate) -> Void = { _ in }
         /// P4: id → SDK 마커 / 마지막으로 적용한 값.
@@ -122,6 +146,17 @@ extension NaverMapPlatformView {
         var onInfoWindowTap: (String) -> Void = { _ in }
         /// dismantle 뒤 늦게 도착한 `.ready`를 막는다.
         var isDismantled = false
+        /// M8: 권한 요청·상태 확인용. SDK의 `NMFLocationManager`와 별개로 권한만 다룬다.
+        let locationManager = CLLocationManager()
+        let authorizationObserver = LocationAuthorizationObserver()
+        weak var mapView: NMFMapView?
+        var appliedLocationCommandId: Int?
+        /// 권한 응답을 기다리는 동안 보류한 모드. 허용되면 적용하고, 거부되면 버린다.
+        var pendingTrackingMode: MapLocationTrackingMode?
+        /// 권한 창 응답을 기다리는 중인지(Android `isRequestingPermission`과 같은 의미).
+        var isRequestingAuthorization = false
+        var reportedTrackingMode = MapLocationTrackingMode.none
+        var reportedAuthorization: MapLocationAuthorization?
         /// `cameraIsChanging`에는 animated가 없어 시작(will) 시점 값을 재사용한다(Android `onCameraChange`와 의미 통일).
         var isAnimatedChange = false
 
@@ -139,6 +174,106 @@ extension NaverMapPlatformView {
                 return true
             }
         }
+    }
+}
+
+// MARK: - Method
+extension NaverMapPlatformView.Coordinator {
+    /// 현재 권한을 공통 값으로 올린다. 바뀌었을 때만 보낸다.
+    func reportAuthorization() {
+        let authorization = NaverMapPlatformView.makeAuthorization(self.locationManager.authorizationStatus)
+        guard self.reportedAuthorization != authorization else {
+            return
+        }
+        self.reportedAuthorization = authorization
+        self.onLocationEvent(.authorizationChanged(authorization))
+    }
+
+    /// SDK의 실제 모드를 읽어 바뀌었을 때만 올린다.
+    func reportTrackingMode() {
+        guard let mapView = self.mapView else {
+            return
+        }
+        let mode = NaverMapPlatformView.makeTrackingMode(mapView.positionMode)
+        guard self.reportedTrackingMode != mode else {
+            return
+        }
+        self.reportedTrackingMode = mode
+        logger.info("Location(iOS): SDK 모드 \(mode.rawValue)")
+        self.onLocationEvent(.trackingModeChanged(mode))
+    }
+
+    /// 권한 응답 뒤 보류한 모드를 처리한다.
+    func resolvePendingTrackingMode() {
+        let authorization = NaverMapPlatformView.makeAuthorization(self.locationManager.authorizationStatus)
+        if authorization != .notDetermined {
+            self.isRequestingAuthorization = false
+        }
+        guard let mode = self.pendingTrackingMode, let mapView = self.mapView else {
+            return
+        }
+        switch authorization {
+        case .granted:
+            self.pendingTrackingMode = nil
+            logger.info("Location(iOS): 권한 허용 → 보류한 모드 적용 \(mode.rawValue)")
+            mapView.positionMode = NaverMapPlatformView.sdkPositionMode(mode)
+            self.reportTrackingMode()
+        case .denied:
+            self.pendingTrackingMode = nil
+            logger.error("Location(iOS): 위치 권한 거부 → 모드 \(mode.rawValue) 적용 안 함")
+        case .notDetermined:
+            break
+        }
+    }
+}
+
+// MARK: - LocationAuthorizationObserver
+/// `CLLocationManagerDelegate`를 Coordinator와 분리한다.
+/// `NMFLocationManagerDelegate`와 셀렉터(`locationManager:didUpdateLocations:` 등)가 겹쳐 한 객체에서 둘 다 채택할 수 없다(컴파일 에러, M8).
+@MainActor
+final class LocationAuthorizationObserver: NSObject {
+    // MARK: - Properties
+    var onChange: () -> Void = {}
+}
+
+// MARK: - CLLocationManagerDelegate
+extension LocationAuthorizationObserver: CLLocationManagerDelegate {
+    /// CLLocationManager는 만든 스레드(메인)의 런루프에서 delegate를 부른다.
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        MainActor.assumeIsolated {
+            self.onChange()
+        }
+    }
+}
+
+// MARK: - NMFLocationManagerDelegate
+extension NaverMapPlatformView.Coordinator: NMFLocationManagerDelegate {
+    nonisolated func locationManager(_ locationManager: NMFLocationManager, didUpdateLocations locations: [Any]) {
+        guard let location = locations.last as? CLLocation else {
+            return
+        }
+        let userLocation = MapUserLocation(
+            coordinate: MapCoordinate(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude),
+            accuracy: location.horizontalAccuracy
+        )
+        MainActor.assumeIsolated {
+            // NMFLocationManager는 앱 공유 싱글턴이다. 현위치를 쓰지 않는 지도에는 올리지 않는다.
+            guard let mapView = self.mapView, mapView.positionMode != .disabled else {
+                return
+            }
+            self.onLocationEvent(.locationUpdated(userLocation))
+        }
+    }
+
+    nonisolated func locationManager(_ locationManager: NMFLocationManager, didFailWithError error: Error) {
+        logger.error("Location(iOS): 위치 갱신 실패 \(error.localizedDescription)")
+    }
+}
+
+// MARK: - NMFMapViewOptionDelegate
+extension NaverMapPlatformView.Coordinator: NMFMapViewOptionDelegate {
+    func mapViewOptionChanged(_ mapView: NMFMapView) {
+        self.reportTrackingMode()
     }
 }
 
@@ -175,6 +310,7 @@ extension NaverMapPlatformView.Coordinator: NMFMapViewTouchDelegate {
 private extension NaverMapPlatformView {
     func updateCallbacks(of coordinator: Coordinator) {
         coordinator.onCameraEvent = self.onCameraEvent
+        coordinator.onLocationEvent = self.onLocationEvent
         coordinator.onMarkerTap = self.onMarkerTap
         coordinator.onMapTap = self.onMapTap
         coordinator.onInfoWindowTap = self.onInfoWindowTap
@@ -416,6 +552,76 @@ private extension NaverMapPlatformView {
         logger.debug("NaverMapView(iOS): insets 적용 \(String(describing: insets)) 카메라 \(describeCamera(latitude: camera.target.lat, longitude: camera.target.lng, zoom: camera.zoom))")
     }
 
+    /// M8: 권한이 있으면 바로 적용, 미결정이면 요청 후 보류, 거부면 에러 로그만 남긴다(none은 항상 적용).
+    func applyLocationCommand(to mapView: NMFMapView, coordinator: Coordinator) {
+        guard let command = self.locationCommand, coordinator.appliedLocationCommandId != command.id else {
+            return
+        }
+        coordinator.appliedLocationCommandId = command.id
+        coordinator.pendingTrackingMode = nil
+        let mode = command.mode
+        guard mode != .none else {
+            mapView.positionMode = .disabled
+            coordinator.reportTrackingMode()
+            return
+        }
+        switch Self.makeAuthorization(coordinator.locationManager.authorizationStatus) {
+        case .granted:
+            mapView.positionMode = Self.sdkPositionMode(mode)
+            // option delegate가 바로 오지 않는 경우에도 상태를 맞춘다(중복은 reportTrackingMode가 거른다).
+            coordinator.reportTrackingMode()
+        case .notDetermined:
+            // 권한 창이 떠 있는 동안 다시 불러도 시스템이 무시한다(Android와 같은 로그를 위해 보류 모드만 바꾼다).
+            coordinator.pendingTrackingMode = mode
+            if coordinator.isRequestingAuthorization {
+                logger.info("Location(iOS): 권한 응답 대기 중 → 보류 모드만 변경 \(mode.rawValue)")
+            } else {
+                coordinator.isRequestingAuthorization = true
+                logger.info("Location(iOS): 권한 요청 (보류 모드 \(mode.rawValue))")
+                coordinator.locationManager.requestWhenInUseAuthorization()
+            }
+        case .denied:
+            logger.error("Location(iOS): 위치 권한 거부 상태 → 모드 \(mode.rawValue) 적용 안 함")
+        }
+    }
+
+    static func sdkPositionMode(_ mode: MapLocationTrackingMode) -> NMFMyPositionMode {
+        switch mode {
+        case .none:
+            return .disabled
+        case .noFollow:
+            return .normal
+        case .follow:
+            return .direction
+        case .face:
+            return .compass
+        }
+    }
+
+    static func makeTrackingMode(_ mode: NMFMyPositionMode) -> MapLocationTrackingMode {
+        switch mode {
+        case .normal:
+            return .noFollow
+        case .direction:
+            return .follow
+        case .compass:
+            return .face
+        default:
+            return .none
+        }
+    }
+
+    static func makeAuthorization(_ status: CLAuthorizationStatus) -> MapLocationAuthorization {
+        switch status {
+        case .authorizedWhenInUse, .authorizedAlways:
+            return .granted
+        case .denied, .restricted:
+            return .denied
+        default:
+            return .notDetermined
+        }
+    }
+
     func applyCameraCommand(to mapView: NMFMapView, coordinator: Coordinator) {
         guard let command = self.cameraCommand, coordinator.appliedCommandId != command.id else {
             return
@@ -474,10 +680,12 @@ struct NaverMapPlatformView: View {
     let contentInsets: EdgeInsets
     let initialCamera: MapCamera
     let cameraCommand: MapCameraCommand?
+    let locationCommand: MapLocationCommand?
     let markers: [MapMarker]
     let overlays: [MapOverlay]
     let selectedMarkerId: String?
     let onCameraEvent: (MapCameraEvent) -> Void
+    let onLocationEvent: (MapLocationEvent) -> Void
     let onMarkerTap: (String) -> Void
     let onMapTap: (MapCoordinate) -> Void
     let onInfoWindowTap: (String) -> Void

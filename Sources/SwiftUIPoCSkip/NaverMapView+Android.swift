@@ -1,9 +1,15 @@
 #if SKIP
 import SwiftUI
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import java.util.ArrayList
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -11,6 +17,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -18,6 +25,7 @@ import com.naver.maps.geometry.LatLng
 import com.naver.maps.map.CameraAnimation
 import com.naver.maps.map.CameraPosition
 import com.naver.maps.map.CameraUpdate
+import com.naver.maps.map.LocationTrackingMode
 import com.naver.maps.map.MapView
 import com.naver.maps.map.NaverMap
 import com.naver.maps.map.NaverMapOptions
@@ -29,6 +37,7 @@ import com.naver.maps.map.overlay.OverlayImage
 import com.naver.maps.map.overlay.PathOverlay
 import com.naver.maps.map.overlay.PolygonOverlay
 import com.naver.maps.map.overlay.PolylineOverlay
+import com.naver.maps.map.util.FusedLocationSource
 import com.naver.maps.map.util.MarkerIcons
 
 /// Android 구현 (A안): transpiled Swift에서 `AndroidView`로 `MapView`를 직접 감싼다.
@@ -40,6 +49,8 @@ struct NaverMapPlatformView: View {
     let initialCamera: MapCamera
     /// id가 바뀔 때만 한 번 적용한다(P3).
     let cameraCommand: MapCameraCommand?
+    /// 현위치 모드 명령(M8). id가 바뀔 때만 한 번 적용한다.
+    let locationCommand: MapLocationCommand?
     /// id 기준 diff로 반영한다(M5, P4).
     let markers: [MapMarker]
     /// M7 오버레이.
@@ -48,6 +59,8 @@ struct NaverMapPlatformView: View {
     let selectedMarkerId: String?
     /// 지도 → Swift 카메라 이벤트(M4).
     let onCameraEvent: (MapCameraEvent) -> Void
+    /// 지도 → Swift 현위치 이벤트(M8).
+    let onLocationEvent: (MapLocationEvent) -> Void
     let onMarkerTap: (String) -> Void
     let onMapTap: (MapCoordinate) -> Void
     let onInfoWindowTap: (String) -> Void
@@ -55,7 +68,7 @@ struct NaverMapPlatformView: View {
     // MARK: - View
     var body: some View {
         ComposeView { context in
-            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: self.onCameraEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap, onInfoWindowTap: self.onInfoWindowTap)
+            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, locationCommand: self.locationCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: self.onCameraEvent, onLocationEvent: self.onLocationEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap, onInfoWindowTap: self.onInfoWindowTap)
         }
     }
 }
@@ -122,10 +135,25 @@ final class NaverMapAndroidState {
     var openedInfoText: String? = nil
     /// onDispose 이후 늦게 도착한 getMapAsync 콜백에서 리스너를 등록하지 않기 위한 표시.
     var isDisposed = false
+    /// M8: 현위치. 위치 소스·리스너는 지도 준비 시 1회 등록하고 onDispose에서 해제한다.
+    var appliedLocationCommandId: Int? = nil
+    /// 위치 리스너를 등록한 NaverMap. 카메라 리스너(`listenedMap`)와 독립적으로 해제한다(M8 리뷰).
+    var locationMap: NaverMap? = nil
+    var locationSource: FusedLocationSource? = nil
+    var optionChangeListener: NaverMap.OnOptionChangeListener? = nil
+    var locationChangeListener: NaverMap.OnLocationChangeListener? = nil
+    /// 권한 응답을 기다리는 동안 보류한 모드. 허용되면 적용하고, 거부되면 버린다.
+    var pendingTrackingMode: MapLocationTrackingMode? = nil
+    /// 권한 요청이 진행 중인지. 진행 중에 다시 launch하면 앞 요청이 빈 결과로 끝난다(M8 실측) → 다시 요청하지 않는다.
+    var isRequestingPermission = false
+    /// 이 지도에서 권한 요청이 거부됐는지. Android는 다시 요청하면 창을 또 띄우지만, iOS처럼 다시 묻지 않는다(공통 규칙, M8).
+    var isPermissionDenied = false
+    var reportedTrackingMode = MapLocationTrackingMode.none
 
     // MARK: - Init
-    init(appliedCommandId: Int?) {
+    init(appliedCommandId: Int?, appliedLocationCommandId: Int?) {
         self.appliedCommandId = appliedCommandId
+        self.appliedLocationCommandId = appliedLocationCommandId
     }
 }
 
@@ -136,7 +164,7 @@ final class NaverMapAndroidState {
 /// - 카메라 리스너(M4)는 생명주기 관찰자를 붙인 직후 `getMapAsync`로 한 번 등록하고, onDispose에서 해제한다.
 /// - onSaveInstanceState / onLowMemory 전달은 M11에서 다룬다.
 @Composable
-func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, markers: [MapMarker], overlays: [MapOverlay], selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
+func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, locationCommand: MapLocationCommand?, markers: [MapMarker], overlays: [MapOverlay], selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onLocationEvent: (MapLocationEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
     let context = LocalContext.current
     let lifecycle = LocalLifecycleOwner.current.lifecycle
     // lifecycle이 바뀌면 이전 MapView는 onDispose에서 파괴되므로 새로 만든다(파괴된 뷰 재사용 방지).
@@ -147,12 +175,31 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
         return MapView(context, options)
     }
     // 이미 있던 명령은 재생하지 않는다(지도를 다시 만들면 initialCamera부터 시작).
-    let mapState = remember(mapView) { NaverMapAndroidState(appliedCommandId: cameraCommand?.id) }
+    let mapState = remember(mapView) { NaverMapAndroidState(appliedCommandId: cameraCommand?.id, appliedLocationCommandId: locationCommand?.id) }
     // 리스너는 한 번만 등록하므로, 재구성으로 바뀐 최신 콜백을 State로 읽는다(Compose 관용구).
     let currentOnCameraEvent = rememberUpdatedState(onCameraEvent)
     let currentOnMarkerTap = rememberUpdatedState(onMarkerTap)
     let currentOnMapTap = rememberUpdatedState(onMapTap)
     let currentOnInfoWindowTap = rememberUpdatedState(onInfoWindowTap)
+    let currentOnLocationEvent = rememberUpdatedState(onLocationEvent)
+    // M8: 권한은 SDK(FusedLocationSource 기본 ActivationHook)에 맡기지 않고 직접 요청한다.
+    // SDK 경로는 Activity.onRequestPermissionsResult를 FusedLocationSource로 넘겨야 하는데, Skip 앱 셸은 로그만 남긴다.
+    let permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result in
+        mapState.isRequestingPermission = false
+        // 요청이 중단되면(겹친 요청 등) 빈 결과가 온다. 거부가 아니므로 권한 상태를 바꾸지 않는다.
+        guard !result.isEmpty() else {
+            logger.info("Location(Android): 권한 요청 취소(빈 결과)")
+            return
+        }
+        let isGranted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true || result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        handlePermissionResult(isGranted: isGranted, mapView: mapView, state: mapState) { event in
+            currentOnLocationEvent.value(event)
+        }
+    }
+    let requestPermission: () -> Void = {
+        // Skip은 `arrayOf`를 skip.lib.Array 버전으로 바꾼다 → Java String[]은 `kotlin.arrayOf`로 만든다(M8).
+        permissionLauncher.launch(kotlin.arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
 
     DisposableEffect(lifecycle, mapView) {
         let observer = LifecycleEventObserver { _, event in
@@ -188,12 +235,17 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
                 logger.info("Marker(Android): 지도 탭 \(describeCamera(latitude: latLng.latitude, longitude: latLng.longitude, zoom: naverMap.cameraPosition.zoom))")
                 currentOnMapTap.value(MapCoordinate(latitude: latLng.latitude, longitude: latLng.longitude))
             }
+            registerLocation(on: naverMap, state: mapState, context: context) { event in
+                currentOnLocationEvent.value(event)
+            }
         }
 
         onDispose {
             mapState.isDisposed = true
             mapState.handler.removeCallbacksAndMessages(nil)
             mapState.listenedMap?.onMapClickListener = nil
+            // listenedMap을 쓰므로 카메라 리스너 해제(listenedMap = nil)보다 먼저 한다.
+            unregisterLocation(state: mapState)
             unregisterCameraListeners(state: mapState)
             mapState.infoWindow?.close()
             mapState.openedInfoMarkerId = nil
@@ -247,6 +299,15 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
             mapState.requestedOverlays = overlays
             view.getMapAsync { naverMap in
                 applyOverlays(overlays, to: naverMap, state: mapState, density: density)
+            }
+        }
+        if let command = locationCommand, mapState.appliedLocationCommandId != command.id {
+            mapState.appliedLocationCommandId = command.id
+            let context = view.context
+            view.getMapAsync { naverMap in
+                applyLocationCommand(command, to: naverMap, state: mapState, context: context, requestPermission: requestPermission) { event in
+                    currentOnLocationEvent.value(event)
+                }
             }
         }
         if let command = cameraCommand, mapState.appliedCommandId != command.id {
@@ -572,6 +633,169 @@ private func applyInsets(padding: [Int], to naverMap: NaverMap, state: NaverMapA
     uiSettings.setLogoMargin(base[0] + padding[0], base[1] + padding[1], base[2] + padding[2], base[3] + padding[3])
     let camera = naverMap.cameraPosition
     logger.debug("NaverMapView(Android): padding(px) 적용 L\(padding[0]) T\(padding[1]) R\(padding[2]) B\(padding[3]) 카메라 \(describeCamera(latitude: camera.target.latitude, longitude: camera.target.longitude, zoom: camera.zoom))")
+}
+
+// MARK: - Location (M8)
+/// `LocalContext`가 `ContextWrapper`일 수 있어 Activity가 나올 때까지 벗긴다(M8 리뷰).
+private func findActivity(_ context: Context) -> Activity? {
+    var current: Context? = context
+    while let candidate = current {
+        if let activity = candidate as? Activity {
+            return activity
+        }
+        current = (candidate as? ContextWrapper)?.baseContext
+    }
+    return nil
+}
+
+private func hasLocationPermission(_ context: Context) -> Bool {
+    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        || ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+}
+
+/// 위치 소스와 모드·위치 리스너를 1회 등록하고 현재 권한을 올린다.
+/// Android는 요청 전에는 "미결정"과 "거부"를 구분할 수 없어, 허용이 아니면 `notDetermined`로 올린다.
+private func registerLocation(on naverMap: NaverMap, state: NaverMapAndroidState, context: Context, onLocationEvent: (MapLocationEvent) -> Void) {
+    guard !state.isDisposed, state.optionChangeListener == nil else {
+        return
+    }
+    if let activity = findActivity(context) {
+        // requestCode는 기본 ActivationHook이 권한을 요청할 때만 쓰인다(이 구현은 권한이 있을 때만 모드를 켠다).
+        let source = FusedLocationSource(activity, 1008)
+        naverMap.locationSource = source
+        state.locationSource = source
+    } else {
+        logger.error("Location(Android): Context가 Activity가 아니어서 FusedLocationSource를 만들 수 없음")
+    }
+    let optionListener = NaverMap.OnOptionChangeListener {
+        reportTrackingMode(of: naverMap, state: state, onLocationEvent: onLocationEvent)
+    }
+    let locationListener = NaverMap.OnLocationChangeListener { location in
+        let userLocation = MapUserLocation(
+            coordinate: MapCoordinate(latitude: location.latitude, longitude: location.longitude),
+            accuracy: Double(location.accuracy)
+        )
+        onLocationEvent(MapLocationEvent.locationUpdated(userLocation))
+    }
+    naverMap.addOnOptionChangeListener(optionListener)
+    naverMap.addOnLocationChangeListener(locationListener)
+    state.locationMap = naverMap
+    state.optionChangeListener = optionListener
+    state.locationChangeListener = locationListener
+    let authorization = hasLocationPermission(context) ? MapLocationAuthorization.granted : MapLocationAuthorization.notDetermined
+    onLocationEvent(MapLocationEvent.authorizationChanged(authorization))
+}
+
+private func unregisterLocation(state: NaverMapAndroidState) {
+    state.pendingTrackingMode = nil
+    guard let naverMap = state.locationMap else {
+        return
+    }
+    if let listener = state.optionChangeListener {
+        naverMap.removeOnOptionChangeListener(listener)
+    }
+    if let listener = state.locationChangeListener {
+        naverMap.removeOnLocationChangeListener(listener)
+    }
+    naverMap.locationTrackingMode = LocationTrackingMode.None
+    // 위치 소스를 떼면 SDK가 deactivate를 불러 위치 갱신을 멈춘다(미검증 → 로그로 확인).
+    naverMap.locationSource = nil
+    state.locationSource = nil
+    state.locationMap = nil
+    state.optionChangeListener = nil
+    state.locationChangeListener = nil
+}
+
+/// SDK의 실제 모드를 읽어 바뀌었을 때만 올린다. option 리스너는 다른 옵션 변경에도 불린다.
+private func reportTrackingMode(of naverMap: NaverMap, state: NaverMapAndroidState, onLocationEvent: (MapLocationEvent) -> Void) {
+    let mode = makeTrackingMode(naverMap.locationTrackingMode)
+    guard state.reportedTrackingMode != mode else {
+        return
+    }
+    state.reportedTrackingMode = mode
+    logger.info("Location(Android): SDK 모드 \(mode.rawValue)")
+    onLocationEvent(MapLocationEvent.trackingModeChanged(mode))
+}
+
+/// 권한이 있으면 바로 적용, 없으면 요청 후 보류한다(none은 항상 적용). 거부 판정은 요청 결과에서 한다.
+private func applyLocationCommand(_ command: MapLocationCommand, to naverMap: NaverMap, state: NaverMapAndroidState, context: Context, requestPermission: () -> Void, onLocationEvent: (MapLocationEvent) -> Void) {
+    guard !state.isDisposed else {
+        return
+    }
+    state.pendingTrackingMode = nil
+    let mode = command.mode
+    // 위치 소스 없이 추적 모드를 켜지 않는다(Activity를 못 찾은 경우).
+    guard mode == MapLocationTrackingMode.none || state.locationSource != nil else {
+        logger.error("Location(Android): 위치 소스 없음 → 모드 \(mode.rawValue) 적용 안 함")
+        return
+    }
+    if mode == MapLocationTrackingMode.none || hasLocationPermission(context) {
+        naverMap.locationTrackingMode = sdkTrackingMode(mode)
+        reportTrackingMode(of: naverMap, state: state, onLocationEvent: onLocationEvent)
+        return
+    }
+    guard !state.isPermissionDenied else {
+        logger.error("Location(Android): 위치 권한 거부 상태 → 모드 \(mode.rawValue) 적용 안 함")
+        return
+    }
+    state.pendingTrackingMode = mode
+    guard !state.isRequestingPermission else {
+        logger.info("Location(Android): 권한 응답 대기 중 → 보류 모드만 변경 \(mode.rawValue)")
+        return
+    }
+    state.isRequestingPermission = true
+    logger.info("Location(Android): 권한 요청 (보류 모드 \(mode.rawValue))")
+    requestPermission()
+}
+
+private func handlePermissionResult(isGranted: Bool, mapView: MapView, state: NaverMapAndroidState, onLocationEvent: (MapLocationEvent) -> Void) {
+    guard !state.isDisposed else {
+        return
+    }
+    state.isPermissionDenied = !isGranted
+    onLocationEvent(MapLocationEvent.authorizationChanged(isGranted ? MapLocationAuthorization.granted : MapLocationAuthorization.denied))
+    guard let mode = state.pendingTrackingMode else {
+        return
+    }
+    state.pendingTrackingMode = nil
+    guard isGranted else {
+        logger.error("Location(Android): 위치 권한 거부 → 모드 \(mode.rawValue) 적용 안 함")
+        return
+    }
+    logger.info("Location(Android): 권한 허용 → 보류한 모드 적용 \(mode.rawValue)")
+    mapView.getMapAsync { naverMap in
+        guard !state.isDisposed else {
+            return
+        }
+        naverMap.locationTrackingMode = sdkTrackingMode(mode)
+        reportTrackingMode(of: naverMap, state: state, onLocationEvent: onLocationEvent)
+    }
+}
+
+private func sdkTrackingMode(_ mode: MapLocationTrackingMode) -> LocationTrackingMode {
+    switch mode {
+    case .none:
+        return LocationTrackingMode.None
+    case .noFollow:
+        return LocationTrackingMode.NoFollow
+    case .follow:
+        return LocationTrackingMode.Follow
+    case .face:
+        return LocationTrackingMode.Face
+    }
+}
+
+private func makeTrackingMode(_ mode: LocationTrackingMode) -> MapLocationTrackingMode {
+    switch mode {
+    case LocationTrackingMode.NoFollow:
+        return MapLocationTrackingMode.noFollow
+    case LocationTrackingMode.Follow:
+        return MapLocationTrackingMode.follow
+    case LocationTrackingMode.Face:
+        return MapLocationTrackingMode.face
+    default:
+        return MapLocationTrackingMode.none
+    }
 }
 
 /// 카메라 변경·idle 리스너를 등록하고 준비 이벤트를 올린다(M4). 이미 등록했거나 dispose된 뒤면 아무것도 하지 않는다.

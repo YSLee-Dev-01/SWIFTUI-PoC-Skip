@@ -60,19 +60,23 @@ private extension NaverMapView {
         // state의 프로퍼티를 body에서 읽어야 관찰이 등록되고, 명령이 바뀔 때 플랫폼 뷰가 갱신된다.
         let initialCamera = self.state?.initialCamera ?? MapCamera.seoulCityHall
         let cameraCommand = self.state?.cameraCommand
+        let locationCommand = self.state?.locationCommand
         // 지도 → Swift(M4). 카메라 값(camera/liveCamera)은 여기서 읽지 않는다 — 읽으면 지도가 움직일 때마다 이 body가 다시 평가된다.
         let state = self.state
         let onCameraEvent: (MapCameraEvent) -> Void = { event in
             state?.handle(event)
         }
+        let onLocationEvent: (MapLocationEvent) -> Void = { event in
+            state?.handleLocation(event)
+        }
         let onMarkerTap = self.onMarkerTap ?? { _ in }
         let onMapTap = self.onMapTap ?? { _ in }
         let onInfoWindowTap = self.onInfoWindowTap ?? { _ in }
         if self.ignoresSafeArea {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
                 .ignoresSafeArea()
         } else {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
         }
     }
 }
