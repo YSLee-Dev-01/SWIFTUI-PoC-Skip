@@ -5,6 +5,7 @@ enum ContentTab: String, Hashable {
     case camera
     case marker
     case overlay
+    case location
 }
 
 struct ContentView: View {
@@ -26,6 +27,9 @@ struct ContentView: View {
             OverlayDemoView()
                 .tabItem { Label("Overlay", systemImage: "scribble") }
                 .tag(ContentTab.overlay)
+            LocationDemoView()
+                .tabItem { Label("Location", systemImage: "location.fill") }
+                .tag(ContentTab.location)
         }
     }
 }
