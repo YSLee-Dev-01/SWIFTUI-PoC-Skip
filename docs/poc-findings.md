@@ -13,7 +13,7 @@
 | M6 | 기본 | 정보창, 커스텀 마커 이미지 (공통 에셋 사용 가능 여부) | ⚠️ | 검정 아이콘 + 틴트로 지정색과 픽셀 오차 0. 공통 `Module.xcassets` 에셋 하나를 양쪽에서 사용(Android는 Skip 에셋 경로 의존 + 크기 보정 우회). 정보창 열기·닫기·텍스트 갱신·탭이 `selectedMarkerId`로 동작하고 15단계 로그 양쪽 일치. 정보창 탭 → sheet 양쪽 확인 |
 | M7 | 실사용 | 오버레이: 폴리라인/폴리곤/원/경로선 | ✅ | `NaverMapView(overlays:)` + 공통 `MapOverlayDiff`. 15단계 로그 양쪽 글자 단위 동일, 두께 6±0.3, 반투명 합성색 차이 0~1, 점선·경로선 진척률 일치. 첫 빌드부터 런타임 문제 0건 |
 | M8 | 실사용 | 현위치 표시 + 권한 요청 흐름 (LocationTrackingMode) | ✅ | `NaverMapState.setLocationTracking`(토큰) + SDK option 콜백으로 실제 모드 반영. 권한 미결정 → 요청 → 허용 시 적용 / 거부 시 에러 로그, 두 경로의 로그가 양쪽에서 정규화 후 동일. API 이동 시 follow → noFollow 자동 전환 반영. Android는 SDK 권한 경로 대신 Compose ActivityResult로 직접 요청 |
-| M9 | 실사용 | 지도 유형·레이어·야간 모드(다크 모드 연동)·기본 UI 컨트롤 | ⬜ | |
+| M9 | 실사용 | 지도 유형·레이어·야간 모드(다크 모드 연동)·기본 UI 컨트롤 | ✅ | `NaverMapView(appearance:)` + 바뀐 항목만 적용. 13단계 getter 재조회 로그 양쪽 동일, 실행 중 시스템 다크 모드 전환이 `nightMode = .system`으로 즉시 반영. iOS는 컨트롤을 위해 루트를 `NMFNaverMapView`로 교체. Android SDK 현위치 버튼의 권한 결과 미전달(M8 우려)을 `activationHook`으로 해결 |
 | M10 | 실사용 | SwiftUI 조합: ZStack 오버레이 UI, NavigationStack push/pop, TabView 전환, sheet, 스크롤 제스처 충돌 | ⬜ | |
 | M11 | 실사용 | 생명주기: 백그라운드/포그라운드 전환, 화면 이탈 시 해제·메모리 누수 | ⬜ | |
 | M12 | 비용 | 성능: 마커 1,000개 이상, 클러스터링 | ⬜ | |
@@ -53,3 +53,8 @@
 | M8 | Android 권한 요청이 겹치면 앞 요청이 빈 결과로 끝난다 / 거부 후 재요청 시 창을 다시 띄운다(iOS는 안 띄움) | 플랫폼 차이 | 요청 중 플래그, 빈 결과 = 취소, 거부 후 재요청 안 함 |
 | M8 | iOS `CLLocationManagerDelegate`와 `NMFLocationManagerDelegate`의 셀렉터가 같아 한 객체에서 함께 채택할 수 없다 | SDK 설계 | 권한 delegate 객체 분리 |
 | M8 | iOS `NMFMapView`에 현위치 버튼 속성이 없다(`NMFNaverMapView`/`NMFLocationButton`에만 있음) | SDK 차이 | SwiftUI 버튼. SDK 컨트롤은 M9 |
+| M9 | iOS `NMFMapView`에는 UI 컨트롤이 없다(`NMFNaverMapView`에만 있음) / SDK 기본 컨트롤 값이 플랫폼마다 다르다 | SDK 차이 | 루트를 `NMFNaverMapView`로 교체, 공통 기본값(모두 끔) 명시 |
+| M9 | Android SDK 현위치 버튼: 권한 결과가 Skip `MainActivity`에서 멈춰 위치가 켜지지 않고 모드만 follow로 남는다 | Skip 앱 셸 구조 + SDK 설계 | `FusedLocationSource.activationHook`으로 래퍼 권한 흐름에 연결 |
+| M9 | 야간 모드가 basic에도 적용된다(SDK 문서에는 지원 유형 목록이 없다) | SDK 문서 | 실측 기록 |
+| M9 | (관찰) iOS `TabView`는 탭 6개 이상이면 "더보기"로 접는다. Android(Skip)는 모두 표시한다 | SwiftUI/Skip 차이 | M10 |
+| M9 | (미검증) iOS SDK 현위치 버튼 탭, 루트 교체 후 iOS 지도·마커 탭 재확인 | — | M10에서 사용자 탭으로 확인 |
