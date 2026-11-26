@@ -55,6 +55,8 @@ struct NaverMapPlatformView: View {
     let markers: [MapMarker]
     /// M7 오버레이.
     let overlays: [MapOverlay]
+    /// 지도 유형·레이어·야간 모드·컨트롤(M9).
+    let appearance: ResolvedMapAppearance
     /// 정보창을 열 마커 id(M6).
     let selectedMarkerId: String?
     /// 지도 → Swift 카메라 이벤트(M4).
@@ -68,7 +70,7 @@ struct NaverMapPlatformView: View {
     // MARK: - View
     var body: some View {
         ComposeView { context in
-            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, locationCommand: self.locationCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: self.onCameraEvent, onLocationEvent: self.onLocationEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap, onInfoWindowTap: self.onInfoWindowTap)
+            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, locationCommand: self.locationCommand, markers: self.markers, overlays: self.overlays, appearance: self.appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: self.onCameraEvent, onLocationEvent: self.onLocationEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap, onInfoWindowTap: self.onInfoWindowTap)
         }
     }
 }
@@ -124,6 +126,9 @@ final class NaverMapAndroidState {
     var appliedOverlays: [String: MapOverlay] = [:]
     var requestedOverlays: [MapOverlay]? = nil
     var loggedInvalidOverlays: [String] = []
+    /// M9: 마지막으로 getMapAsync에 맡긴 모양 / 마지막으로 SDK에 적용한 모양.
+    var requestedAppearance: ResolvedMapAppearance? = nil
+    var appliedAppearance: ResolvedMapAppearance? = nil
     /// 공통 에셋 이미지 캐시(이름 → 이미지).
     var assetImages: [String: OverlayImage] = [:]
     /// 공통 에셋의 화면 크기(px, [폭, 높이]). iOS와 같은 pt 크기가 되도록 계산해 둔다.
@@ -148,6 +153,8 @@ final class NaverMapAndroidState {
     var isRequestingPermission = false
     /// 이 지도에서 권한 요청이 거부됐는지. Android는 다시 요청하면 창을 또 띄우지만, iOS처럼 다시 묻지 않는다(공통 규칙, M8).
     var isPermissionDenied = false
+    /// M9: SDK 현위치 버튼 등 SDK가 직접 위치 소스를 켜려다 권한이 없어 보류한 활성화 콜백(`ActivationHook`).
+    var pendingActivation: Runnable? = nil
     var reportedTrackingMode = MapLocationTrackingMode.none
 
     // MARK: - Init
@@ -164,7 +171,7 @@ final class NaverMapAndroidState {
 /// - 카메라 리스너(M4)는 생명주기 관찰자를 붙인 직후 `getMapAsync`로 한 번 등록하고, onDispose에서 해제한다.
 /// - onSaveInstanceState / onLowMemory 전달은 M11에서 다룬다.
 @Composable
-func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, locationCommand: MapLocationCommand?, markers: [MapMarker], overlays: [MapOverlay], selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onLocationEvent: (MapLocationEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
+func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, locationCommand: MapLocationCommand?, markers: [MapMarker], overlays: [MapOverlay], appearance: ResolvedMapAppearance, selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onLocationEvent: (MapLocationEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
     let context = LocalContext.current
     let lifecycle = LocalLifecycleOwner.current.lifecycle
     // lifecycle이 바뀌면 이전 MapView는 onDispose에서 파괴되므로 새로 만든다(파괴된 뷰 재사용 방지).
@@ -196,9 +203,14 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
             currentOnLocationEvent.value(event)
         }
     }
-    let requestPermission: () -> Void = {
+    let requestPermissionAction: () -> Void = {
         // Skip은 `arrayOf`를 skip.lib.Array 버전으로 바꾼다 → Java String[]은 `kotlin.arrayOf`로 만든다(M8).
         permissionLauncher.launch(kotlin.arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+    // 활성화 훅(M9)은 SDK 객체에 오래 남으므로 첫 composition의 클로저 대신 최신 값을 읽는다(M9 리뷰).
+    let currentRequestPermission = rememberUpdatedState(requestPermissionAction)
+    let requestPermission: () -> Void = {
+        currentRequestPermission.value()
     }
 
     DisposableEffect(lifecycle, mapView) {
@@ -235,7 +247,7 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
                 logger.info("Marker(Android): 지도 탭 \(describeCamera(latitude: latLng.latitude, longitude: latLng.longitude, zoom: naverMap.cameraPosition.zoom))")
                 currentOnMapTap.value(MapCoordinate(latitude: latLng.latitude, longitude: latLng.longitude))
             }
-            registerLocation(on: naverMap, state: mapState, context: context) { event in
+            registerLocation(on: naverMap, state: mapState, context: context, requestPermission: requestPermission) { event in
                 currentOnLocationEvent.value(event)
             }
         }
@@ -299,6 +311,12 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
             mapState.requestedOverlays = overlays
             view.getMapAsync { naverMap in
                 applyOverlays(overlays, to: naverMap, state: mapState, density: density)
+            }
+        }
+        if mapState.requestedAppearance != appearance {
+            mapState.requestedAppearance = appearance
+            view.getMapAsync { naverMap in
+                applyAppearance(appearance, to: naverMap, state: mapState)
             }
         }
         if let command = locationCommand, mapState.appliedLocationCommandId != command.id {
@@ -635,6 +653,111 @@ private func applyInsets(padding: [Int], to naverMap: NaverMap, state: NaverMapA
     logger.debug("NaverMapView(Android): padding(px) 적용 L\(padding[0]) T\(padding[1]) R\(padding[2]) B\(padding[3]) 카메라 \(describeCamera(latitude: camera.target.latitude, longitude: camera.target.longitude, zoom: camera.zoom))")
 }
 
+// MARK: - Appearance (M9)
+/// 바뀐 항목만 SDK에 설정하고, getter로 다시 읽어 로그를 남긴다(iOS와 같은 형식).
+private func applyAppearance(_ appearance: ResolvedMapAppearance, to naverMap: NaverMap, state: NaverMapAndroidState) {
+    guard !state.isDisposed else {
+        return
+    }
+    let old = state.appliedAppearance
+    guard old != appearance else {
+        return
+    }
+    state.appliedAppearance = appearance
+    if old?.mapType != appearance.mapType {
+        naverMap.mapType = sdkMapType(appearance.mapType)
+    }
+    for group in MapLayerGroup.allCases {
+        let isEnabled = appearance.layers.contains(group)
+        // 처음 적용할 때는 SDK 기본값(building만 켬)과 상관없이 모두 명시한다.
+        if old == nil || old?.layers.contains(group) != isEnabled {
+            naverMap.setLayerGroupEnabled(sdkLayerGroup(group), isEnabled)
+        }
+    }
+    if old?.isNightModeEnabled != appearance.isNightModeEnabled {
+        naverMap.isNightModeEnabled = appearance.isNightModeEnabled
+        // 타일 로딩 중 배경도 야간 모드에 맞춘다. 상수명의 `DRWABLE`은 SDK 원본 철자다(javap 확인).
+        naverMap.setBackgroundResource(appearance.isNightModeEnabled ? NaverMap.DEFAULT_BACKGROUND_DRWABLE_DARK : NaverMap.DEFAULT_BACKGROUND_DRWABLE_LIGHT)
+    }
+    if old?.isIndoorEnabled != appearance.isIndoorEnabled {
+        naverMap.isIndoorEnabled = appearance.isIndoorEnabled
+    }
+    let uiSettings = naverMap.uiSettings
+    if old?.controls != appearance.controls {
+        let controls = appearance.controls
+        uiSettings.isCompassEnabled = controls.isCompassEnabled
+        uiSettings.isScaleBarEnabled = controls.isScaleBarEnabled
+        uiSettings.isZoomControlEnabled = controls.isZoomControlEnabled
+        uiSettings.isLocationButtonEnabled = controls.isLocationButtonEnabled
+        uiSettings.isIndoorLevelPickerEnabled = controls.isIndoorLevelPickerEnabled
+    }
+    let enabledLayers = MapLayerGroup.allCases.filter { naverMap.isLayerGroupEnabled(sdkLayerGroup($0)) }
+    let readControls = MapControls(
+        isCompassEnabled: uiSettings.isCompassEnabled,
+        isScaleBarEnabled: uiSettings.isScaleBarEnabled,
+        isZoomControlEnabled: uiSettings.isZoomControlEnabled,
+        isLocationButtonEnabled: uiSettings.isLocationButtonEnabled,
+        isIndoorLevelPickerEnabled: uiSettings.isIndoorLevelPickerEnabled
+    )
+    let description = describeAppearance(mapType: makeMapType(naverMap.mapType), enabledLayers: enabledLayers, isNightModeEnabled: naverMap.isNightModeEnabled, isIndoorEnabled: naverMap.isIndoorEnabled, controls: readControls)
+    logger.info("Style(Android): 적용 \(description)")
+}
+
+private func sdkMapType(_ type: MapType) -> NaverMap.MapType {
+    switch type {
+    case .basic:
+        return NaverMap.MapType.Basic
+    case .navi:
+        return NaverMap.MapType.Navi
+    case .satellite:
+        return NaverMap.MapType.Satellite
+    case .hybrid:
+        return NaverMap.MapType.Hybrid
+    case .terrain:
+        return NaverMap.MapType.Terrain
+    case .naviHybrid:
+        return NaverMap.MapType.NaviHybrid
+    case .none:
+        return NaverMap.MapType.None
+    }
+}
+
+private func makeMapType(_ type: NaverMap.MapType) -> MapType {
+    switch type {
+    case NaverMap.MapType.Navi:
+        return MapType.navi
+    case NaverMap.MapType.Satellite:
+        return MapType.satellite
+    case NaverMap.MapType.Hybrid:
+        return MapType.hybrid
+    case NaverMap.MapType.Terrain:
+        return MapType.terrain
+    case NaverMap.MapType.NaviHybrid:
+        return MapType.naviHybrid
+    case NaverMap.MapType.None:
+        return MapType.none
+    default:
+        return MapType.basic
+    }
+}
+
+private func sdkLayerGroup(_ group: MapLayerGroup) -> String {
+    switch group {
+    case .building:
+        return NaverMap.LAYER_GROUP_BUILDING
+    case .transit:
+        return NaverMap.LAYER_GROUP_TRANSIT
+    case .bicycle:
+        return NaverMap.LAYER_GROUP_BICYCLE
+    case .traffic:
+        return NaverMap.LAYER_GROUP_TRAFFIC
+    case .cadastral:
+        return NaverMap.LAYER_GROUP_CADASTRAL
+    case .mountain:
+        return NaverMap.LAYER_GROUP_MOUNTAIN
+    }
+}
+
 // MARK: - Location (M8)
 /// `LocalContext`가 `ContextWrapper`일 수 있어 Activity가 나올 때까지 벗긴다(M8 리뷰).
 private func findActivity(_ context: Context) -> Activity? {
@@ -655,13 +778,34 @@ private func hasLocationPermission(_ context: Context) -> Bool {
 
 /// 위치 소스와 모드·위치 리스너를 1회 등록하고 현재 권한을 올린다.
 /// Android는 요청 전에는 "미결정"과 "거부"를 구분할 수 없어, 허용이 아니면 `notDetermined`로 올린다.
-private func registerLocation(on naverMap: NaverMap, state: NaverMapAndroidState, context: Context, onLocationEvent: (MapLocationEvent) -> Void) {
+private func registerLocation(on naverMap: NaverMap, state: NaverMapAndroidState, context: Context, requestPermission: () -> Void, onLocationEvent: (MapLocationEvent) -> Void) {
     guard !state.isDisposed, state.optionChangeListener == nil else {
         return
     }
     if let activity = findActivity(context) {
         // requestCode는 기본 ActivationHook이 권한을 요청할 때만 쓰인다(이 구현은 권한이 있을 때만 모드를 켠다).
         let source = FusedLocationSource(activity, 1008)
+        // M9: SDK 현위치 버튼은 권한 확인 없이 모드를 바꾸고, 기본 훅이 ActivityCompat으로 권한을 요청한다.
+        // 그 결과는 Skip 앱 셸 MainActivity에서 멈춰 위치가 켜지지 않는다(실측). 훅을 바꿔 래퍼의 권한 요청 흐름(M8)을 타게 한다.
+        source.activationHook = FusedLocationSource.ActivationHook { activate in
+            if hasLocationPermission(context) {
+                activate.run()
+                return
+            }
+            guard !state.isPermissionDenied else {
+                logger.error("Location(Android): 위치 권한 거부 상태 → SDK 활성화 요청 무시, 모드 none")
+                naverMap.locationTrackingMode = LocationTrackingMode.None
+                reportTrackingMode(of: naverMap, state: state, onLocationEvent: onLocationEvent)
+                return
+            }
+            state.pendingActivation = activate
+            guard !state.isRequestingPermission else {
+                return
+            }
+            state.isRequestingPermission = true
+            logger.info("Location(Android): SDK 활성화 요청 → 권한 요청")
+            requestPermission()
+        }
         naverMap.locationSource = source
         state.locationSource = source
     } else {
@@ -688,6 +832,7 @@ private func registerLocation(on naverMap: NaverMap, state: NaverMapAndroidState
 
 private func unregisterLocation(state: NaverMapAndroidState) {
     state.pendingTrackingMode = nil
+    state.pendingActivation = nil
     guard let naverMap = state.locationMap else {
         return
     }
@@ -754,21 +899,40 @@ private func handlePermissionResult(isGranted: Bool, mapView: MapView, state: Na
     }
     state.isPermissionDenied = !isGranted
     onLocationEvent(MapLocationEvent.authorizationChanged(isGranted ? MapLocationAuthorization.granted : MapLocationAuthorization.denied))
-    guard let mode = state.pendingTrackingMode else {
-        return
-    }
+    let activation = state.pendingActivation
+    state.pendingActivation = nil
+    let pendingMode = state.pendingTrackingMode
     state.pendingTrackingMode = nil
-    guard isGranted else {
-        logger.error("Location(Android): 위치 권한 거부 → 모드 \(mode.rawValue) 적용 안 함")
+    if isGranted {
+        if let activation {
+            logger.info("Location(Android): 권한 허용 → 보류한 SDK 활성화 실행")
+            activation.run()
+        }
+        if let mode = pendingMode {
+            logger.info("Location(Android): 권한 허용 → 보류한 모드 적용 \(mode.rawValue)")
+            mapView.getMapAsync { naverMap in
+                guard !state.isDisposed else {
+                    return
+                }
+                naverMap.locationTrackingMode = sdkTrackingMode(mode)
+                reportTrackingMode(of: naverMap, state: state, onLocationEvent: onLocationEvent)
+            }
+        }
         return
     }
-    logger.info("Location(Android): 권한 허용 → 보류한 모드 적용 \(mode.rawValue)")
-    mapView.getMapAsync { naverMap in
-        guard !state.isDisposed else {
-            return
+    if let mode = pendingMode {
+        logger.error("Location(Android): 위치 권한 거부 → 모드 \(mode.rawValue) 적용 안 함")
+    }
+    if activation != nil {
+        // SDK가 이미 모드를 바꿔 둔 상태라 none으로 되돌려 상태와 맞춘다.
+        logger.error("Location(Android): 위치 권한 거부 → SDK가 켠 모드를 none으로 되돌림")
+        mapView.getMapAsync { naverMap in
+            guard !state.isDisposed else {
+                return
+            }
+            naverMap.locationTrackingMode = LocationTrackingMode.None
+            reportTrackingMode(of: naverMap, state: state, onLocationEvent: onLocationEvent)
         }
-        naverMap.locationTrackingMode = sdkTrackingMode(mode)
-        reportTrackingMode(of: naverMap, state: state, onLocationEvent: onLocationEvent)
     }
 }
 
