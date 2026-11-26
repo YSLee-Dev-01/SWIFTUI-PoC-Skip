@@ -23,6 +23,8 @@ struct NaverMapView: View {
     var markers: [MapMarker] = []
     /// 폴리라인·폴리곤·원·경로선(M7). 마커와 같은 id 기준 diff로 반영한다.
     var overlays: [MapOverlay] = []
+    /// 지도 유형·레이어·야간 모드·UI 컨트롤(M9). 바뀐 항목만 플랫폼이 다시 설정한다.
+    var appearance = MapAppearance()
     /// `true`(기본)면 safe area까지 화면 끝을 채운다. `false`면 safe area 안쪽에만 그린다.
     var ignoresSafeArea = true
     /// 마커 탭(마커 id). 마커 탭은 지도 탭으로 넘어가지 않는다(P5).
@@ -34,6 +36,8 @@ struct NaverMapView: View {
     /// 정보창 탭(마커 id). 지도 탭으로 넘어가지 않는다.
     var onInfoWindowTap: ((String) -> Void)? = nil
     var onLayoutChange: ((MapLayoutInfo) -> Void)? = nil
+    /// `nightMode = .system`일 때 야간 모드를 정한다(M9).
+    @Environment(\.colorScheme) private var colorScheme
 
     // MARK: - View
     /// safe area를 존중하는 바깥 `GeometryReader`에서 inset을 읽고, 지도만 `.ignoresSafeArea()`로 확장한다.
@@ -72,11 +76,12 @@ private extension NaverMapView {
         let onMarkerTap = self.onMarkerTap ?? { _ in }
         let onMapTap = self.onMapTap ?? { _ in }
         let onInfoWindowTap = self.onInfoWindowTap ?? { _ in }
+        let appearance = ResolvedMapAppearance(self.appearance, isDarkScheme: self.colorScheme == .dark)
         if self.ignoresSafeArea {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, appearance: appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
                 .ignoresSafeArea()
         } else {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, appearance: appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
         }
     }
 }

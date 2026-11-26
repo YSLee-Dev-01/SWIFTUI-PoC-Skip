@@ -4,7 +4,7 @@ import CoreLocation
 @preconcurrency import NMapsMap
 import SwiftUI
 
-/// iOS 구현: `NMFMapView`를 `UIViewRepresentable`로 감싼다.
+/// iOS 구현: `NMFNaverMapView`(컨트롤 내장, M9)를 `UIViewRepresentable`로 감싸고, 지도 API는 안쪽 `mapView`(`NMFMapView`)로 쓴다.
 struct NaverMapPlatformView: UIViewRepresentable {
     // MARK: - Properties
     /// safe area와 겹친 만큼의 여백(pt). `contentInset`과 로고 마진에 적용한다.
@@ -19,6 +19,8 @@ struct NaverMapPlatformView: UIViewRepresentable {
     let markers: [MapMarker]
     /// 폴리라인·폴리곤·원·경로선(M7). id 기준 diff로 반영한다.
     let overlays: [MapOverlay]
+    /// 지도 유형·레이어·야간 모드·컨트롤(M9). 바뀐 항목만 적용한다.
+    let appearance: ResolvedMapAppearance
     /// 정보창을 열 마커 id(M6).
     let selectedMarkerId: String?
     /// 지도 → Swift 카메라 이벤트(M4).
@@ -34,10 +36,12 @@ struct NaverMapPlatformView: UIViewRepresentable {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> NMFMapView {
+    func makeUIView(context: Context) -> NMFNaverMapView {
         // 크기 0인 뷰에서 moveCamera를 하면 SDK가 좌표를 정확히 놓지 못한다(M3: 37.5666→37.56551).
         // SwiftUI가 실제 크기를 주기 전까지 쓸 임시 프레임을 준다.
-        let mapView = NMFMapView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
+        // M9: UI 컨트롤은 NMFMapView에 없고 NMFNaverMapView(show* 속성)에만 있어 루트를 NMFNaverMapView로 둔다.
+        let naverMapView = NMFNaverMapView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
+        let mapView = naverMapView.mapView
         let coordinator = context.coordinator
         coordinator.defaultLogoMargin = mapView.logoMargin
         self.updateCallbacks(of: coordinator)
@@ -62,6 +66,7 @@ struct NaverMapPlatformView: UIViewRepresentable {
         self.applyMarkers(to: mapView, coordinator: coordinator)
         self.applyInfoWindow(coordinator: coordinator)
         self.applyOverlays(to: mapView, coordinator: coordinator)
+        self.applyAppearance(to: naverMapView, coordinator: coordinator)
         // makeUIView(뷰 업데이트) 도중에 Observable 상태를 바꾸지 않도록 다음 런루프에서 알린다.
         DispatchQueue.main.async { [weak mapView, weak coordinator] in
             guard let mapView, let coordinator, !coordinator.isDismantled else {
@@ -70,21 +75,24 @@ struct NaverMapPlatformView: UIViewRepresentable {
             coordinator.onCameraEvent(.ready(Self.makeCamera(from: mapView.cameraPosition)))
             coordinator.reportAuthorization()
         }
-        return mapView
+        return naverMapView
     }
 
-    func updateUIView(_ uiView: NMFMapView, context: Context) {
+    func updateUIView(_ naverMapView: NMFNaverMapView, context: Context) {
+        let uiView = naverMapView.mapView
         // 최신 클로저로 교체(오래된 캡처 방지).
         self.updateCallbacks(of: context.coordinator)
         self.applyInsets(to: uiView, coordinator: context.coordinator)
         self.applyMarkers(to: uiView, coordinator: context.coordinator)
         self.applyInfoWindow(coordinator: context.coordinator)
         self.applyOverlays(to: uiView, coordinator: context.coordinator)
+        self.applyAppearance(to: naverMapView, coordinator: context.coordinator)
         self.applyCameraCommand(to: uiView, coordinator: context.coordinator)
         self.applyLocationCommand(to: uiView, coordinator: context.coordinator)
     }
 
-    static func dismantleUIView(_ uiView: NMFMapView, coordinator: Coordinator) {
+    static func dismantleUIView(_ naverMapView: NMFNaverMapView, coordinator: Coordinator) {
+        let uiView = naverMapView.mapView
         uiView.removeCameraDelegate(delegate: coordinator)
         uiView.touchDelegate = nil
         uiView.removeOptionDelegate(delegate: coordinator)
@@ -138,6 +146,8 @@ extension NaverMapPlatformView {
         var loggedInvalidOverlays: [String] = []
         /// 마지막으로 diff를 계산한 목록. 같으면 diff를 건너뛴다(Android `requestedOverlays`와 같은 조건, M7 리뷰).
         var requestedOverlays: [MapOverlay]?
+        /// M9: 마지막으로 적용한 모양. 바뀐 항목만 다시 설정한다.
+        var appliedAppearance: ResolvedMapAppearance?
         /// 지도 하나에 정보창 하나(M6). 텍스트는 dataSource의 title로 바꾸고 invalidate한다.
         let infoWindow = NMFInfoWindow()
         let infoTextSource = NMFInfoWindowDefaultTextSource.data()
@@ -552,6 +562,111 @@ private extension NaverMapPlatformView {
         logger.debug("NaverMapView(iOS): insets 적용 \(String(describing: insets)) 카메라 \(describeCamera(latitude: camera.target.lat, longitude: camera.target.lng, zoom: camera.zoom))")
     }
 
+    /// M9: 바뀐 항목만 SDK에 설정하고, getter로 다시 읽어 로그를 남긴다.
+    func applyAppearance(to naverMapView: NMFNaverMapView, coordinator: Coordinator) {
+        let appearance = self.appearance
+        let old = coordinator.appliedAppearance
+        guard old != appearance else {
+            return
+        }
+        coordinator.appliedAppearance = appearance
+        let mapView = naverMapView.mapView
+        if old?.mapType != appearance.mapType {
+            mapView.mapType = Self.sdkMapType(appearance.mapType)
+        }
+        for group in MapLayerGroup.allCases {
+            let isEnabled = appearance.layers.contains(group)
+            // 처음 적용할 때는 SDK 기본값(building만 켬)과 상관없이 모두 명시한다.
+            if old == nil || old?.layers.contains(group) != isEnabled {
+                mapView.setLayerGroup(Self.sdkLayerGroup(group), isEnabled: isEnabled)
+            }
+        }
+        if old?.isNightModeEnabled != appearance.isNightModeEnabled {
+            mapView.isNightModeEnabled = appearance.isNightModeEnabled
+            // 타일 로딩 중 배경도 야간 모드에 맞춘다(밝은 배경이 번쩍이지 않게).
+            mapView.backgroundImage = appearance.isNightModeEnabled ? NMFMapView.defaultBackgroundDarkImage : NMFMapView.defaultBackgroundLightImage
+        }
+        if old?.isIndoorEnabled != appearance.isIndoorEnabled {
+            mapView.isIndoorMapEnabled = appearance.isIndoorEnabled
+        }
+        if old?.controls != appearance.controls {
+            let controls = appearance.controls
+            naverMapView.showCompass = controls.isCompassEnabled
+            naverMapView.showScaleBar = controls.isScaleBarEnabled
+            naverMapView.showZoomControls = controls.isZoomControlEnabled
+            naverMapView.showLocationButton = controls.isLocationButtonEnabled
+            naverMapView.showIndoorLevelPicker = controls.isIndoorLevelPickerEnabled
+        }
+        let enabledLayers = MapLayerGroup.allCases.filter { mapView.getLayerGroupEnabled(Self.sdkLayerGroup($0)) }
+        let readControls = MapControls(
+            isCompassEnabled: naverMapView.showCompass,
+            isScaleBarEnabled: naverMapView.showScaleBar,
+            isZoomControlEnabled: naverMapView.showZoomControls,
+            isLocationButtonEnabled: naverMapView.showLocationButton,
+            isIndoorLevelPickerEnabled: naverMapView.showIndoorLevelPicker
+        )
+        let description = describeAppearance(mapType: Self.makeMapType(mapView.mapType), enabledLayers: enabledLayers, isNightModeEnabled: mapView.isNightModeEnabled, isIndoorEnabled: mapView.isIndoorMapEnabled, controls: readControls)
+        logger.info("Style(iOS): 적용 \(description)")
+    }
+
+    static func sdkMapType(_ type: MapType) -> NMFMapType {
+        switch type {
+        case .basic:
+            return .basic
+        case .navi:
+            return .navi
+        case .satellite:
+            return .satellite
+        case .hybrid:
+            return .hybrid
+        case .terrain:
+            return .terrain
+        case .naviHybrid:
+            return .naviHybrid
+        case .none:
+            return .none
+        }
+    }
+
+    static func makeMapType(_ type: NMFMapType) -> MapType {
+        switch type {
+        case .basic:
+            return .basic
+        case .navi:
+            return .navi
+        case .satellite:
+            return .satellite
+        case .hybrid:
+            return .hybrid
+        case .terrain:
+            return .terrain
+        case .naviHybrid:
+            return .naviHybrid
+        case .none:
+            return .none
+        @unknown default:
+            logger.error("Style(iOS): 알 수 없는 NMFMapType \(type.rawValue) → basic으로 보고")
+            return .basic
+        }
+    }
+
+    static func sdkLayerGroup(_ group: MapLayerGroup) -> String {
+        switch group {
+        case .building:
+            return NMF_LAYER_GROUP_BUILDING
+        case .transit:
+            return NMF_LAYER_GROUP_TRANSIT
+        case .bicycle:
+            return NMF_LAYER_GROUP_BICYCLE
+        case .traffic:
+            return NMF_LAYER_GROUP_TRAFFIC
+        case .cadastral:
+            return NMF_LAYER_GROUP_CADASTRAL
+        case .mountain:
+            return NMF_LAYER_GROUP_MOUNTAIN
+        }
+    }
+
     /// M8: 권한이 있으면 바로 적용, 미결정이면 요청 후 보류, 거부면 에러 로그만 남긴다(none은 항상 적용).
     func applyLocationCommand(to mapView: NMFMapView, coordinator: Coordinator) {
         guard let command = self.locationCommand, coordinator.appliedLocationCommandId != command.id else {
@@ -683,6 +798,7 @@ struct NaverMapPlatformView: View {
     let locationCommand: MapLocationCommand?
     let markers: [MapMarker]
     let overlays: [MapOverlay]
+    let appearance: ResolvedMapAppearance
     let selectedMarkerId: String?
     let onCameraEvent: (MapCameraEvent) -> Void
     let onLocationEvent: (MapLocationEvent) -> Void
