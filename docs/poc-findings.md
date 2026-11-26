@@ -12,7 +12,7 @@
 | M5 | 기본 | 마커 추가/삭제/갱신, 탭 이벤트 → SwiftUI 상태·sheet | ✅ | `NaverMapView(markers:onMarkerTap:onMapTap:)` + 공통 `MapMarkerDiff`(id 기준). 8단계 시나리오 diff 로그 양쪽 완전 일치, 마커 탭 → sheet → 수정/삭제 왕복, 마커 탭 소비(P5) 확인. 트랜스파일 문제 0건 |
 | M6 | 기본 | 정보창, 커스텀 마커 이미지 (공통 에셋 사용 가능 여부) | ⚠️ | 검정 아이콘 + 틴트로 지정색과 픽셀 오차 0. 공통 `Module.xcassets` 에셋 하나를 양쪽에서 사용(Android는 Skip 에셋 경로 의존 + 크기 보정 우회). 정보창 열기·닫기·텍스트 갱신·탭이 `selectedMarkerId`로 동작하고 15단계 로그 양쪽 일치. 정보창 탭 → sheet 양쪽 확인 |
 | M7 | 실사용 | 오버레이: 폴리라인/폴리곤/원/경로선 | ✅ | `NaverMapView(overlays:)` + 공통 `MapOverlayDiff`. 15단계 로그 양쪽 글자 단위 동일, 두께 6±0.3, 반투명 합성색 차이 0~1, 점선·경로선 진척률 일치. 첫 빌드부터 런타임 문제 0건 |
-| M8 | 실사용 | 현위치 표시 + 권한 요청 흐름 (LocationTrackingMode) | ⬜ | |
+| M8 | 실사용 | 현위치 표시 + 권한 요청 흐름 (LocationTrackingMode) | ✅ | `NaverMapState.setLocationTracking`(토큰) + SDK option 콜백으로 실제 모드 반영. 권한 미결정 → 요청 → 허용 시 적용 / 거부 시 에러 로그, 두 경로의 로그가 양쪽에서 정규화 후 동일. API 이동 시 follow → noFollow 자동 전환 반영. Android는 SDK 권한 경로 대신 Compose ActivityResult로 직접 요청 |
 | M9 | 실사용 | 지도 유형·레이어·야간 모드(다크 모드 연동)·기본 UI 컨트롤 | ⬜ | |
 | M10 | 실사용 | SwiftUI 조합: ZStack 오버레이 UI, NavigationStack push/pop, TabView 전환, sheet, 스크롤 제스처 충돌 | ⬜ | |
 | M11 | 실사용 | 생명주기: 백그라운드/포그라운드 전환, 화면 이탈 시 해제·메모리 누수 | ⬜ | |
@@ -48,3 +48,8 @@
 | M7 | iOS 폴리곤 테두리는 정수 pt만 받는다(원·폴리라인은 소수 가능) | SDK 한계 | 정수 두께 사용 |
 | M7 | Android `setPattern(int...)` 가변 인자에 Swift 배열을 펼쳐 넘길 수 없다 / Skip `Array.kotlin()`은 `MutableList<*>` | Skip 한계 | 점선 dash/gap 한 쌍 + 개별 인자, `ArrayList<LatLng>` 직접 생성 |
 | M7 | (관찰) Android 데모 상단 bordered 버튼 아래쪽이 지도에 가려 보임 | 미분류 | M10에서 확인 |
+| M8 | Android `FusedLocationSource` 기본 권한 경로는 Activity `onRequestPermissionsResult` 전달이 필요한데, Skip 앱 셸은 전달하지 않는다 | Skip 앱 셸 구조 | 우회: Compose `rememberLauncherForActivityResult`로 직접 요청 후 모드 적용 |
+| M8 | Skip이 `arrayOf`를 `skip.lib.Array`로 해석해 Java `String[]`에 넘길 수 없다 | Skip 한계 | `kotlin.arrayOf(...)` |
+| M8 | Android 권한 요청이 겹치면 앞 요청이 빈 결과로 끝난다 / 거부 후 재요청 시 창을 다시 띄운다(iOS는 안 띄움) | 플랫폼 차이 | 요청 중 플래그, 빈 결과 = 취소, 거부 후 재요청 안 함 |
+| M8 | iOS `CLLocationManagerDelegate`와 `NMFLocationManagerDelegate`의 셀렉터가 같아 한 객체에서 함께 채택할 수 없다 | SDK 설계 | 권한 delegate 객체 분리 |
+| M8 | iOS `NMFMapView`에 현위치 버튼 속성이 없다(`NMFNaverMapView`/`NMFLocationButton`에만 있음) | SDK 차이 | SwiftUI 버튼. SDK 컨트롤은 M9 |
