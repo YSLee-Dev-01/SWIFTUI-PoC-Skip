@@ -6,6 +6,7 @@ enum ContentTab: String, Hashable {
     case marker
     case overlay
     case location
+    case style
 }
 
 struct ContentView: View {
@@ -30,6 +31,9 @@ struct ContentView: View {
             LocationDemoView()
                 .tabItem { Label("Location", systemImage: "location.fill") }
                 .tag(ContentTab.location)
+            StyleDemoView()
+                .tabItem { Label("Style", systemImage: "square.3.layers.3d") }
+                .tag(ContentTab.style)
         }
     }
 }
