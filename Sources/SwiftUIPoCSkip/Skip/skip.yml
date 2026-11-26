@@ -25,3 +25,5 @@ build:
     - block: 'dependencies'
       contents:
         - 'implementation("com.naver.maps:map-sdk:3.24.1")'
+        # M8: FusedLocationSource가 호출하는 Google 위치 API(LocationRequest.Builder, 21.x)
+        - 'implementation("com.google.android.gms:play-services-location:21.3.0")'
