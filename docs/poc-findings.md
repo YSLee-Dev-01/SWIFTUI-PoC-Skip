@@ -14,7 +14,7 @@
 | M7 | 실사용 | 오버레이: 폴리라인/폴리곤/원/경로선 | ✅ | `NaverMapView(overlays:)` + 공통 `MapOverlayDiff`. 15단계 로그 양쪽 글자 단위 동일, 두께 6±0.3, 반투명 합성색 차이 0~1, 점선·경로선 진척률 일치. 첫 빌드부터 런타임 문제 0건 |
 | M8 | 실사용 | 현위치 표시 + 권한 요청 흐름 (LocationTrackingMode) | ✅ | `NaverMapState.setLocationTracking`(토큰) + SDK option 콜백으로 실제 모드 반영. 권한 미결정 → 요청 → 허용 시 적용 / 거부 시 에러 로그, 두 경로의 로그가 양쪽에서 정규화 후 동일. API 이동 시 follow → noFollow 자동 전환 반영. Android는 SDK 권한 경로 대신 Compose ActivityResult로 직접 요청 |
 | M9 | 실사용 | 지도 유형·레이어·야간 모드(다크 모드 연동)·기본 UI 컨트롤 | ✅ | `NaverMapView(appearance:)` + 바뀐 항목만 적용. 13단계 getter 재조회 로그 양쪽 동일, 실행 중 시스템 다크 모드 전환이 `nightMode = .system`으로 즉시 반영. iOS는 컨트롤을 위해 루트를 `NMFNaverMapView`로 교체. Android SDK 현위치 버튼의 권한 결과 미전달(M8 우려)을 `activationHook`으로 해결 |
-| M10 | 실사용 | SwiftUI 조합: ZStack 오버레이 UI, NavigationStack push/pop, TabView 전환, sheet, 스크롤 제스처 충돌 | ⬜ | |
+| M10 | 실사용 | SwiftUI 조합: ZStack 오버레이 UI, NavigationStack push/pop, TabView 전환, sheet, 스크롤 제스처 충돌 | ⚠️ | 실제 터치(idb/adb)로 검증. Android는 ① 카드 배경 터치가 지도로 넘어가고 ② ScrollView·sheet가 지도 드래그를 함께 가져갔다 → 카드 `.onTapGesture`, `TouchClaimingMapView`(requestDisallowIntercept)로 우회 후 iOS와 동일. Android는 push·탭 이탈 시 지도를 해제하므로 공통 카메라 복원(`creationCamera`) 추가. 탭 5개 + Lab(NavigationStack)으로 iOS "더보기"·Android ⚠️ 아이콘 해소 |
 | M11 | 실사용 | 생명주기: 백그라운드/포그라운드 전환, 화면 이탈 시 해제·메모리 누수 | ⬜ | |
 | M12 | 비용 | 성능: 마커 1,000개 이상, 클러스터링 | ⬜ | |
 | M13 | 비용 | Release 빌드(R8), 앱 크기 증가량, 빌드 시간 | ⬜ | |
@@ -26,7 +26,7 @@
 |---|---|---|---|
 | M1 | `SPM-NMapsMap` 매니페스트가 macOS 버전을 선언하지 않는다(10.13). 의존하는 `NMapsGeometry`(macOS 11)와 충돌해서 `swift build`/`skip test`가 패키지 그래프 검증에서 실패한다 | SDK 한계 | 범위 제외(macOS 미지원). `skip test`(패리티 테스트)를 쓸 수 없다 |
 | M1 | `skip app launch`가 아티팩트 경로를 잘못 계산한다(`…/SWIFTUI-PoC-Skip/SWIFTUI-PoC-Skip/.build/…`) | Skip 도구/설정 (조사 중) | 우회: `xcodebuild SKIP_ACTION=launch` + `simctl` |
-| M1 | Android에서 SF Symbol `map.fill`이 ⚠️ 아이콘으로 표시된다 | Skip 한계 | 보류 (M10) |
+| M1 | Android에서 SF Symbol `map.fill`이 ⚠️ 아이콘으로 표시된다 | Skip 한계 | M10 해소: SkipUI 매핑 표의 심볼 사용(`#if SKIP` 분기) |
 | M1 | 양 플랫폼의 SDK 기본 카메라 위치가 다르다(iOS 정자동 / Android 서울시청) | SDK 차이 | M3에서 초기 카메라를 명시 |
 | M2 | Skip(Android) `GeometryProxy.safeAreaInsets`가 가장자리에 닿지 않은 뷰에도 창 기준 inset을 돌려준다(SwiftUI와 의미 다름) | Skip 한계 | 우회: 위·왼쪽 인접성 보정. 아래·오른쪽은 판별 불가 |
 | M2 | Skip(Android)이 가장자리에 닿지 않은 뷰에도 `.ignoresSafeArea()` 확장을 적용해 형제 뷰(푸터)를 덮는다 | Skip 한계 | 우회: 그런 레이아웃은 `ignoresSafeArea: false`. M10에서 기본값 재검토 |
@@ -47,7 +47,7 @@
 | M6 | 정보창 기본 스타일(크기·글자)이 플랫폼마다 다르다 | SDK 차이 | 기록만 |
 | M7 | iOS 폴리곤 테두리는 정수 pt만 받는다(원·폴리라인은 소수 가능) | SDK 한계 | 정수 두께 사용 |
 | M7 | Android `setPattern(int...)` 가변 인자에 Swift 배열을 펼쳐 넘길 수 없다 / Skip `Array.kotlin()`은 `MutableList<*>` | Skip 한계 | 점선 dash/gap 한 쌍 + 개별 인자, `ArrayList<LatLng>` 직접 생성 |
-| M7 | (관찰) Android 데모 상단 bordered 버튼 아래쪽이 지도에 가려 보임 | 미분류 | M10에서 확인 |
+| M7 | (관찰) Android 데모 상단 bordered 버튼 아래쪽이 지도에 가려 보임 | Skip 한계(M2 확장) | M10 해소: 맞닿은 가장자리로만 `ignoresSafeArea(edges:)` |
 | M8 | Android `FusedLocationSource` 기본 권한 경로는 Activity `onRequestPermissionsResult` 전달이 필요한데, Skip 앱 셸은 전달하지 않는다 | Skip 앱 셸 구조 | 우회: Compose `rememberLauncherForActivityResult`로 직접 요청 후 모드 적용 |
 | M8 | Skip이 `arrayOf`를 `skip.lib.Array`로 해석해 Java `String[]`에 넘길 수 없다 | Skip 한계 | `kotlin.arrayOf(...)` |
 | M8 | Android 권한 요청이 겹치면 앞 요청이 빈 결과로 끝난다 / 거부 후 재요청 시 창을 다시 띄운다(iOS는 안 띄움) | 플랫폼 차이 | 요청 중 플래그, 빈 결과 = 취소, 거부 후 재요청 안 함 |
@@ -57,4 +57,9 @@
 | M9 | Android SDK 현위치 버튼: 권한 결과가 Skip `MainActivity`에서 멈춰 위치가 켜지지 않고 모드만 follow로 남는다 | Skip 앱 셸 구조 + SDK 설계 | `FusedLocationSource.activationHook`으로 래퍼 권한 흐름에 연결 |
 | M9 | 야간 모드가 basic에도 적용된다(SDK 문서에는 지원 유형 목록이 없다) | SDK 문서 | 실측 기록 |
 | M9 | (관찰) iOS `TabView`는 탭 6개 이상이면 "더보기"로 접는다. Android(Skip)는 모두 표시한다 | SwiftUI/Skip 차이 | M10 |
-| M9 | (미검증) iOS SDK 현위치 버튼 탭, 루트 교체 후 iOS 지도·마커 탭 재확인 | — | M10에서 사용자 탭으로 확인 |
+| M9 | (M10 확인) iOS 루트 교체 후 지도·마커 탭 정상. iOS SDK 현위치 버튼은 SDK 권한 창에서 허용해도 다시 눌러야 켜진다(Android는 훅으로 즉시) | SDK 동작 차이 | 기록 |
+| M10 | Android: `MapView`가 처리한 드래그를 부모 Compose(ScrollView·sheet)도 받아 함께 스크롤·닫힘 | Compose 상호운용 | 우회: `TouchClaimingMapView`(ACTION_DOWN에서 `requestDisallowInterceptTouchEvent`). Compose 소비 방식은 지도 제스처까지 취소돼 실패 |
+| M10 | Android: 포인터 입력 없는 SwiftUI 뷰의 터치가 아래 `AndroidView`로 넘어감(iOS는 막힘) | Skip/Compose 차이 | 우회: 지도 위 카드에 `.onTapGesture { }` |
+| M10 | Skip: `.contentShape` 미지원 / `View` 확장 함수는 접근 제어와 무관하게 Kotlin public | Skip 한계 | 사용 안 함 / `.modifier(...)` 직접 사용 |
+| M10 | Android(Skip)는 push·탭 이탈 시 지도를 해제(iOS는 유지) → 재생성 시 카메라 초기화 | Skip/Compose 구조 | 공통 `creationCamera` 복원. iOS 지도 다중 유지의 메모리는 M11 |
+| M10 | Skip `ignoresSafeArea`의 아래·오른쪽 확장은 여전히 판별 불가 | Skip 한계 | 알려진 한계. 가장자리에 닿지 않는 레이아웃은 `ignoresSafeArea: false` |
