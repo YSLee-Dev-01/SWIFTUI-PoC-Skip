@@ -33,6 +33,10 @@ import com.naver.maps.map.LocationTrackingMode
 import com.naver.maps.map.MapView
 import com.naver.maps.map.NaverMap
 import com.naver.maps.map.NaverMapOptions
+import com.naver.maps.map.clustering.Clusterer
+import com.naver.maps.map.clustering.ClusteringKey
+import com.naver.maps.map.clustering.DefaultLeafMarkerUpdater
+import com.naver.maps.map.clustering.LeafMarkerInfo
 import com.naver.maps.map.overlay.CircleOverlay
 import com.naver.maps.map.overlay.InfoWindow
 import com.naver.maps.map.overlay.Marker
@@ -57,6 +61,8 @@ struct NaverMapPlatformView: View {
     let locationCommand: MapLocationCommand?
     /// id 기준 diff로 반영한다(M5, P4).
     let markers: [MapMarker]
+    /// 값이 있으면 `markers`를 SDK 클러스터러로 표시한다(M12).
+    let clustering: MapClustering?
     /// M7 오버레이.
     let overlays: [MapOverlay]
     /// 지도 유형·레이어·야간 모드·컨트롤(M9).
@@ -74,7 +80,7 @@ struct NaverMapPlatformView: View {
     // MARK: - View
     var body: some View {
         ComposeView { context in
-            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, locationCommand: self.locationCommand, markers: self.markers, overlays: self.overlays, appearance: self.appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: self.onCameraEvent, onLocationEvent: self.onLocationEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap, onInfoWindowTap: self.onInfoWindowTap)
+            NaverMapAndroidView(modifier: context.modifier, contentInsets: self.contentInsets, initialCamera: self.initialCamera, cameraCommand: self.cameraCommand, locationCommand: self.locationCommand, markers: self.markers, clustering: self.clustering, overlays: self.overlays, appearance: self.appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: self.onCameraEvent, onLocationEvent: self.onLocationEvent, onMarkerTap: self.onMarkerTap, onMapTap: self.onMapTap, onInfoWindowTap: self.onInfoWindowTap)
         }
     }
 }
@@ -184,6 +190,65 @@ private func checkDeallocation(reference: WeakReference<MapView>, handler: Handl
     }, Int64(delay))
 }
 
+/// 클러스터러 키(M12). 같은 id면 같은 데이터로 본다(`Hashable` → Kotlin `equals`/`hashCode`, id 기준).
+final class MapClusterKey: ClusteringKey, Hashable {
+    // MARK: - Properties
+    let marker: MapMarker
+    let latLng: LatLng
+
+    // MARK: - Init
+    init(marker: MapMarker) {
+        self.marker = marker
+        self.latLng = LatLng(marker.coordinate.latitude, marker.coordinate.longitude)
+    }
+
+    // MARK: - Method
+    override func getPosition() -> LatLng {
+        self.latLng
+    }
+
+    static func == (lhs: MapClusterKey, rhs: MapClusterKey) -> Bool {
+        lhs.marker.id == rhs.marker.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(self.marker.id)
+    }
+}
+
+/// leaf(낱개) 마커 업데이터(M12, P14 대응). SDK 기본 처리 뒤 공통 마커의 캡션·아이콘·탭을 붙인다.
+final class MapLeafMarkerUpdater: DefaultLeafMarkerUpdater {
+    // MARK: - Properties
+    let state: NaverMapAndroidState
+    let context: Context
+    let onMarkerTap: (String) -> Void
+
+    // MARK: - Init
+    init(state: NaverMapAndroidState, context: Context, onMarkerTap: (String) -> Void) {
+        self.state = state
+        self.context = context
+        self.onMarkerTap = onMarkerTap
+        super.init()
+    }
+
+    // MARK: - Method
+    override func updateLeafMarker(_ info: LeafMarkerInfo, _ marker: Marker) {
+        super.updateLeafMarker(info, marker)
+        guard let key = info.key as? MapClusterKey else {
+            return
+        }
+        let id = key.marker.id
+        marker.captionText = key.marker.caption
+        applyIcon(of: key.marker, to: marker, state: self.state, context: self.context)
+        let onMarkerTap = self.onMarkerTap
+        marker.onClickListener = Overlay.OnClickListener { _ in
+            logger.info("Marker(Android): 클러스터 leaf 탭 id=\(id)")
+            onMarkerTap(id)
+            return true
+        }
+    }
+}
+
 /// MapView 하나에 대한 적용 상태(여백·카메라 명령).
 final class NaverMapAndroidState {
     // MARK: - Properties
@@ -206,6 +271,11 @@ final class NaverMapAndroidState {
     var appliedMarkers: [String: MapMarker] = [:]
     /// 마지막으로 getMapAsync에 맡긴 마커 목록. recomposition마다 콜백을 등록하지 않기 위해 비교한다.
     var requestedMarkers: [MapMarker]? = nil
+    /// M12: 클러스터링 모드의 클러스터러와 id → 키. `appliedMarkers`는 두 모드가 함께 쓴다.
+    var clusterer: Clusterer<MapClusterKey>? = nil
+    var clusterKeys: [String: MapClusterKey] = [:]
+    var appliedClustering: MapClustering? = nil
+    var requestedClustering: MapClustering? = nil
     /// 마지막으로 getMapAsync에 맡긴 선택 id(M6).
     var requestedSelectedId: String? = nil
     /// M7: id → SDK 오버레이 / 마지막으로 적용한 값 / 마지막으로 맡긴 목록 / 마지막으로 로그한 잘못된 형상.
@@ -259,7 +329,7 @@ final class NaverMapAndroidState {
 /// - onLowMemory는 `MapMemoryCallbacks`로 전달한다(M11). onSaveInstanceState는 전달하지 않는다:
 ///   `onCreate(nil)`로 만들고 저장한 Bundle을 돌려줄 경로가 Compose에 없으므로, 카메라는 공통 `creationCamera`로 복원한다.
 @Composable
-func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, locationCommand: MapLocationCommand?, markers: [MapMarker], overlays: [MapOverlay], appearance: ResolvedMapAppearance, selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onLocationEvent: (MapLocationEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
+func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, locationCommand: MapLocationCommand?, markers: [MapMarker], clustering: MapClustering?, overlays: [MapOverlay], appearance: ResolvedMapAppearance, selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onLocationEvent: (MapLocationEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
     let context = LocalContext.current
     let lifecycle = LocalLifecycleOwner.current.lifecycle
     // lifecycle이 바뀌면 이전 MapView는 onDispose에서 파괴되므로 새로 만든다(파괴된 뷰 재사용 방지).
@@ -393,12 +463,19 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
             }
         }
         // 마커 diff → 정보창 순서로 적용한다(정보창은 SDK 마커가 있어야 열 수 있다).
-        if mapState.requestedMarkers != markers || mapState.requestedSelectedId != selectedMarkerId {
+        // 재구성마다 드는 비교 비용(M12). 많을 때만 남긴다.
+        let compareStart = Date()
+        let isMarkersChanged = mapState.requestedMarkers != markers
+        if !isMarkersChanged && markers.count >= 1000 {
+            logger.info("Perf(Android): 변경 없음 비교 \(markers.count)개 \(elapsedMs(since: compareStart))ms")
+        }
+        if isMarkersChanged || mapState.requestedSelectedId != selectedMarkerId || mapState.requestedClustering != clustering {
             mapState.requestedMarkers = markers
             mapState.requestedSelectedId = selectedMarkerId
+            mapState.requestedClustering = clustering
             let context = view.context
             view.getMapAsync { naverMap in
-                applyMarkers(markers, to: naverMap, state: mapState, context: context) { id in
+                applyMarkers(markers, clustering: clustering, to: naverMap, state: mapState, context: context) { id in
                     currentOnMarkerTap.value(id)
                 }
                 applyInfoWindow(selectedMarkerId: selectedMarkerId, state: mapState, context: context) { id in
@@ -437,18 +514,30 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
 }
 
 /// P4: id 기준 diff. 바뀌지 않은 마커는 건드리지 않고, 바뀐 속성만 설정한다(M5).
-private func applyMarkers(_ markers: [MapMarker], to naverMap: NaverMap, state: NaverMapAndroidState, context: Context, onMarkerTap: (String) -> Void) {
+private func applyMarkers(_ markers: [MapMarker], clustering: MapClustering?, to naverMap: NaverMap, state: NaverMapAndroidState, context: Context, onMarkerTap: (String) -> Void) {
     guard !state.isDisposed else {
         return
     }
+    let start = Date()
+    if state.appliedClustering != clustering {
+        switchMarkerMode(to: clustering, naverMap: naverMap, state: state, context: context, onMarkerTap: onMarkerTap)
+    }
     let diff = MapMarkerDiff(applied: state.appliedMarkers, markers: markers)
+    let diffMs = elapsedMs(since: start)
     guard !diff.isEmpty else {
         return
     }
+    if let clusterer = state.clusterer {
+        applyClusteredMarkers(diff, to: clusterer, state: state, start: start, diffMs: diffMs)
+        return
+    }
+    // Skip: 클래스가 가진 Dictionary에 반복해서 쓰면 매번 저장소 전체가 복사된다(O(n²), M12) → 지역 사본을 고친 뒤 한 번 대입한다.
+    var sdkMarkers = state.sdkMarkers
+    var appliedMarkers = state.appliedMarkers
     for id in diff.removedIds {
-        state.sdkMarkers[id]?.map = nil
-        state.sdkMarkers[id] = nil
-        state.appliedMarkers[id] = nil
+        sdkMarkers[id]?.map = nil
+        sdkMarkers[id] = nil
+        appliedMarkers[id] = nil
     }
     for marker in diff.added {
         let sdkMarker = Marker()
@@ -463,11 +552,11 @@ private func applyMarkers(_ markers: [MapMarker], to naverMap: NaverMap, state: 
             return true
         }
         sdkMarker.map = naverMap
-        state.sdkMarkers[id] = sdkMarker
-        state.appliedMarkers[id] = marker
+        sdkMarkers[id] = sdkMarker
+        appliedMarkers[id] = marker
     }
     for update in diff.updated {
-        guard let sdkMarker = state.sdkMarkers[update.new.id] else {
+        guard let sdkMarker = sdkMarkers[update.new.id] else {
             logger.error("Marker(Android): 갱신 대상 SDK 마커 없음 id=\(update.new.id)")
             continue
         }
@@ -480,9 +569,100 @@ private func applyMarkers(_ markers: [MapMarker], to naverMap: NaverMap, state: 
         if update.old.icon != update.new.icon || update.old.tint != update.new.tint {
             applyIcon(of: update.new, to: sdkMarker, state: state, context: context)
         }
-        state.appliedMarkers[update.new.id] = update.new
+        appliedMarkers[update.new.id] = update.new
     }
+    state.sdkMarkers = sdkMarkers
+    state.appliedMarkers = appliedMarkers
     logger.info("Marker(Android): \(diff.logDescription(total: state.sdkMarkers.count))")
+    logger.info("Perf(Android): 마커 적용 \(diff.logDescription(total: state.sdkMarkers.count)) diff \(diffMs)ms 전체 \(elapsedMs(since: start))ms")
+}
+
+/// 일반 ↔ 클러스터링 전환(M12, P13): 지금 올라간 마커를 모두 지우고 `appliedMarkers`를 비워, 이어지는 diff가 전부 새로 추가하게 한다.
+private func switchMarkerMode(to clustering: MapClustering?, naverMap: NaverMap, state: NaverMapAndroidState, context: Context, onMarkerTap: (String) -> Void) {
+    for marker in state.sdkMarkers.values {
+        marker.map = nil
+    }
+    state.sdkMarkers.removeAll()
+    state.clusterer?.clear()
+    state.clusterer?.map = nil
+    state.clusterer = nil
+    state.clusterKeys.removeAll()
+    state.appliedMarkers.removeAll()
+    state.appliedClustering = clustering
+    guard let clustering else {
+        logger.info("Cluster(Android): 모드 개별 마커")
+        return
+    }
+    // P13·P14 대응: Clusterer.Builder + leaf 업데이터(캡션·아이콘·탭). 클러스터 마커는 SDK 기본 모양.
+    let updater = MapLeafMarkerUpdater(state: state, context: context, onMarkerTap: onMarkerTap)
+    let clusterer: Clusterer<MapClusterKey>
+    if let minZoom = clustering.minZoom {
+        // 인덱싱 줌 제한(iOS와 같은 설정). Android ComplexBuilder에는 화면 거리 설정이 없어 기본값(70)을 쓴다.
+        if clustering.screenDistance != 70.0 {
+            logger.error("Cluster(Android): minZoom 모드에서는 screenDistance \(clustering.screenDistance)를 무시하고 70을 쓴다")
+        }
+        clusterer = Clusterer.ComplexBuilder<MapClusterKey>()
+            .minClusteringZoom(minZoom)
+            .maxClusteringZoom(clustering.maxZoom)
+            .minIndexingZoom(minZoom)
+            .maxIndexingZoom(clustering.maxZoom)
+            .animationDuration(clustering.isAnimated ? Clusterer.DEFAULT_ANIMATION_DURATION_MILLIS : 0)
+            .leafMarkerUpdater(updater)
+            .build()
+    } else {
+        clusterer = Clusterer.Builder<MapClusterKey>()
+            .screenDistance(clustering.screenDistance)
+            .maxZoom(clustering.maxZoom)
+            .animate(clustering.isAnimated)
+            .leafMarkerUpdater(updater)
+            .build()
+    }
+    clusterer.map = naverMap
+    state.clusterer = clusterer
+    logger.info("Cluster(Android): 모드 클러스터링 \(clustering.logDescription)")
+}
+
+/// 클러스터러에 diff 반영. 갱신은 같은 키를 지우고 다시 넣는다(키 동등성은 id 기준).
+private func applyClusteredMarkers(_ diff: MapMarkerDiff, to clusterer: Clusterer<MapClusterKey>, state: NaverMapAndroidState, start: Date, diffMs: Int) {
+    // Java 컬렉션 파라미터는 java.util 타입을 채워 넘긴다(M7).
+    let removedKeys = ArrayList<MapClusterKey>()
+    // 지역 사본을 고친 뒤 한 번 대입한다(Skip Dictionary 복사 비용, M12).
+    var clusterKeys = state.clusterKeys
+    var appliedMarkers = state.appliedMarkers
+    for id in diff.removedIds {
+        if let key = clusterKeys[id] {
+            removedKeys.add(key)
+        }
+        clusterKeys[id] = nil
+        appliedMarkers[id] = nil
+    }
+    for update in diff.updated {
+        if let key = clusterKeys[update.new.id] {
+            removedKeys.add(key)
+        }
+    }
+    let addedKeys = java.util.HashMap<MapClusterKey, Any>()
+    for marker in diff.added + diff.updated.map({ $0.new }) {
+        let key = MapClusterKey(marker: marker)
+        addedKeys.put(key, marker.id)
+        clusterKeys[marker.id] = key
+        appliedMarkers[marker.id] = marker
+    }
+    state.clusterKeys = clusterKeys
+    state.appliedMarkers = appliedMarkers
+    let description = diff.logDescription(total: state.clusterKeys.count)
+    let syncMs = elapsedMs(since: start)
+    if !removedKeys.isEmpty() {
+        clusterer.removeAll(removedKeys)
+    }
+    // 클러스터러는 백그라운드에서 계산하고 완료 콜백을 준다. 동기 구간과 완료까지를 따로 남긴다.
+    clusterer.addAll(addedKeys) {
+        logger.info("Perf(Android): 클러스터 적용 \(description) diff \(diffMs)ms 동기 \(syncMs)ms 완료 \(elapsedMs(since: start))ms")
+    }
+}
+
+private func elapsedMs(since start: Date) -> Int {
+    Int((Date().timeIntervalSince(start) * 1000.0).rounded())
 }
 
 /// 아이콘·틴트 적용(M6). 틴트는 가산 혼합이라 `tinted`만 검정 아이콘 + 지정색, 나머지는 틴트를 지운다(0 = 투명).
@@ -725,6 +905,12 @@ private func removeAllMarkers(state: NaverMapAndroidState) {
     state.appliedMarkers.removeAll()
     state.requestedMarkers = nil
     state.requestedSelectedId = nil
+    state.clusterer?.clear()
+    state.clusterer?.map = nil
+    state.clusterer = nil
+    state.clusterKeys.removeAll()
+    state.appliedClustering = nil
+    state.requestedClustering = nil
 }
 
 private func makeColor(_ marker: MapMarker) -> Int {

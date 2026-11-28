@@ -17,6 +17,8 @@ struct NaverMapPlatformView: UIViewRepresentable {
     let locationCommand: MapLocationCommand?
     /// id 기준 diff로 반영한다(M5, P4).
     let markers: [MapMarker]
+    /// 값이 있으면 `markers`를 SDK 클러스터러로 표시한다(M12, P13).
+    let clustering: MapClustering?
     /// 폴리라인·폴리곤·원·경로선(M7). id 기준 diff로 반영한다.
     let overlays: [MapOverlay]
     /// 지도 유형·레이어·야간 모드·컨트롤(M9). 바뀐 항목만 적용한다.
@@ -109,6 +111,11 @@ struct NaverMapPlatformView: UIViewRepresentable {
         }
         coordinator.sdkMarkers.removeAll()
         coordinator.appliedMarkers.removeAll()
+        coordinator.clusterer?.clear()
+        coordinator.clusterer?.mapView = nil
+        coordinator.clusterer = nil
+        coordinator.clusterKeys.removeAll()
+        coordinator.appliedClustering = nil
         for overlay in coordinator.sdkOverlays.values {
             overlay.mapView = nil
         }
@@ -164,6 +171,70 @@ private extension NaverMapPlatformView {
     }
 }
 
+// MARK: - Clustering (M12)
+/// 클러스터러 키(P13). 같은 id면 같은 데이터로 본다(`isEqual`/`hash`를 id 기준으로 재정의).
+final class MapClusterKey: NSObject, NMCClusteringKey, NSCopying {
+    // MARK: - Properties
+    let marker: MapMarker
+    let position: NMGLatLng
+
+    // MARK: - Init
+    init(marker: MapMarker) {
+        self.marker = marker
+        self.position = NMGLatLng(lat: marker.coordinate.latitude, lng: marker.coordinate.longitude)
+    }
+
+    // MARK: - Method
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? MapClusterKey else {
+            return false
+        }
+        return other.marker.id == self.marker.id
+    }
+
+    override var hash: Int {
+        self.marker.id.hashValue
+    }
+
+    /// 불변 객체라 자기 자신을 돌려준다.
+    func copy(with zone: NSZone? = nil) -> Any {
+        self
+    }
+}
+
+/// leaf(낱개) 마커 업데이터(P14). SDK 기본 처리 뒤 공통 마커의 캡션·아이콘·탭을 붙인다.
+@MainActor
+final class MapLeafMarkerUpdater: NSObject, NMCLeafMarkerUpdater {
+    // MARK: - Properties
+    private weak var coordinator: NaverMapPlatformView.Coordinator?
+    private let defaultUpdater = NMCDefaultLeafMarkerUpdater()
+
+    // MARK: - Init
+    init(coordinator: NaverMapPlatformView.Coordinator) {
+        self.coordinator = coordinator
+    }
+
+    // MARK: - Method
+    /// 헤더에는 호출 스레드가 적혀 있지 않다. 메인 스레드가 아니면 `assumeIsolated`가 즉시 크래시하는데,
+    /// 5,000개 추가·갱신·줌 애니메이션·leaf 탭 시나리오에서 한 번도 크래시하지 않았다(M12 실측: 메인 스레드에서 호출).
+    nonisolated func updateLeafMarker(_ info: NMCLeafMarkerInfo, _ marker: NMFMarker) {
+        MainActor.assumeIsolated {
+            self.defaultUpdater.updateLeafMarker(info, marker)
+            guard let key = info.key as? MapClusterKey, let coordinator = self.coordinator else {
+                return
+            }
+            let id = key.marker.id
+            marker.captionText = key.marker.caption
+            NaverMapPlatformView.applyIcon(of: key.marker, to: marker, coordinator: coordinator)
+            marker.touchHandler = { [weak coordinator] _ in
+                logger.info("Marker(iOS): 클러스터 leaf 탭 id=\(id)")
+                coordinator?.onMarkerTap(id)
+                return true
+            }
+        }
+    }
+}
+
 // MARK: - Coordinator
 extension NaverMapPlatformView {
     @MainActor
@@ -179,6 +250,12 @@ extension NaverMapPlatformView {
         /// P4: id → SDK 마커 / 마지막으로 적용한 값.
         var sdkMarkers: [String: NMFMarker] = [:]
         var appliedMarkers: [String: MapMarker] = [:]
+        /// M12: 클러스터링 모드의 클러스터러와 id → 키. `appliedMarkers`는 두 모드가 함께 쓴다.
+        var clusterer: NMCClusterer<MapClusterKey>?
+        var clusterKeys: [String: MapClusterKey] = [:]
+        var appliedClustering: MapClustering?
+        /// P14: leaf 마커에 캡션·아이콘·탭을 붙인다. 클러스터러가 약하게 잡지 않도록 Coordinator가 보관한다.
+        lazy var leafMarkerUpdater = MapLeafMarkerUpdater(coordinator: self)
         /// 공통 에셋 이미지 캐시(이름 → 이미지). 같은 이미지를 마커마다 새로 만들지 않는다.
         var assetImages: [String: NMFOverlayImage] = [:]
         /// M7: id → SDK 오버레이 / 마지막으로 적용한 값 / 마지막으로 로그한 잘못된 형상.
@@ -529,9 +606,23 @@ private extension NaverMapPlatformView {
     }
 
     /// P4: id 기준 diff. 바뀌지 않은 마커는 건드리지 않고, 바뀐 속성만 설정한다.
+    /// M12: `clustering`이 있으면 같은 diff를 클러스터러에 반영한다. 모드가 바뀌면 반대쪽을 모두 지우고 다시 올린다(P13).
     func applyMarkers(to mapView: NMFMapView, coordinator: Coordinator) {
+        let start = Date()
+        if coordinator.appliedClustering != self.clustering {
+            Self.switchMarkerMode(to: self.clustering, mapView: mapView, coordinator: coordinator)
+        }
         let diff = MapMarkerDiff(applied: coordinator.appliedMarkers, markers: self.markers)
+        let diffMs = Self.elapsedMs(since: start)
         guard !diff.isEmpty else {
+            // 재평가마다 드는 비용(M12). 많을 때만 남긴다.
+            if self.markers.count >= 1000 {
+                logger.info("Perf(iOS): 변경 없음 diff \(self.markers.count)개 \(Self.elapsedMs(since: start))ms")
+            }
+            return
+        }
+        if let clusterer = coordinator.clusterer {
+            Self.applyClusteredMarkers(diff, to: clusterer, coordinator: coordinator, start: start, diffMs: diffMs)
             return
         }
         for id in diff.removedIds {
@@ -572,6 +663,92 @@ private extension NaverMapPlatformView {
             coordinator.appliedMarkers[update.new.id] = update.new
         }
         logger.info("Marker(iOS): \(diff.logDescription(total: coordinator.sdkMarkers.count))")
+        logger.info("Perf(iOS): 마커 적용 \(diff.logDescription(total: coordinator.sdkMarkers.count)) diff \(diffMs)ms 전체 \(Self.elapsedMs(since: start))ms")
+    }
+
+    /// 일반 ↔ 클러스터링 전환: 지금 올라간 마커를 모두 지우고 `appliedMarkers`를 비워, 이어지는 diff가 전부 새로 추가하게 한다.
+    static func switchMarkerMode(to clustering: MapClustering?, mapView: NMFMapView, coordinator: Coordinator) {
+        for marker in coordinator.sdkMarkers.values {
+            marker.mapView = nil
+        }
+        coordinator.sdkMarkers.removeAll()
+        coordinator.clusterer?.clear()
+        coordinator.clusterer?.mapView = nil
+        coordinator.clusterer = nil
+        coordinator.clusterKeys.removeAll()
+        coordinator.appliedMarkers.removeAll()
+        coordinator.appliedClustering = clustering
+        guard let clustering else {
+            logger.info("Cluster(iOS): 모드 개별 마커")
+            return
+        }
+        // P13·P14: NMCBuilder + leaf 업데이터(캡션·아이콘·탭). 클러스터 마커는 SDK 기본 모양.
+        let clusterer: NMCClusterer<MapClusterKey>
+        if let minZoom = clustering.minZoom {
+            // 인덱싱 줌을 제한하면 계산량이 줄어든다(헤더 문서). 클러스터링 줌 범위 밖은 인덱싱할 필요가 없다.
+            let builder = NMCComplexBuilder<MapClusterKey>()
+            builder.minClusteringZoom = minZoom
+            builder.maxClusteringZoom = clustering.maxZoom
+            builder.minIndexingZoom = minZoom
+            builder.maxIndexingZoom = clustering.maxZoom
+            // Android ComplexBuilder에는 화면 거리 설정이 없어 양쪽 모두 SDK 기본값(70)을 쓴다(M12 리뷰).
+            builder.maxScreenDistance = 70.0
+            if clustering.screenDistance != 70.0 {
+                logger.error("Cluster(iOS): minZoom 모드에서는 screenDistance \(clustering.screenDistance)를 무시하고 70을 쓴다")
+            }
+            // NMC_DEFAULT_ANIMATION_DURATION(0.3초)과 같은 값.
+            builder.animationDuration = clustering.isAnimated ? 0.3 : 0.0
+            builder.leafMarkerUpdater = coordinator.leafMarkerUpdater
+            clusterer = builder.build()
+        } else {
+            let builder = NMCBuilder<MapClusterKey>()
+            builder.screenDistance = clustering.screenDistance
+            builder.maxZoom = clustering.maxZoom
+            builder.animate = clustering.isAnimated
+            builder.leafMarkerUpdater = coordinator.leafMarkerUpdater
+            clusterer = builder.build()
+        }
+        clusterer.mapView = mapView
+        coordinator.clusterer = clusterer
+        logger.info("Cluster(iOS): 모드 클러스터링 \(clustering.logDescription)")
+    }
+
+    /// 클러스터러에 diff 반영. 갱신은 같은 키를 지우고 다시 넣는다(키 동등성은 id 기준).
+    static func applyClusteredMarkers(_ diff: MapMarkerDiff, to clusterer: NMCClusterer<MapClusterKey>, coordinator: Coordinator, start: Date, diffMs: Int) {
+        var removedKeys: [MapClusterKey] = []
+        for id in diff.removedIds {
+            if let key = coordinator.clusterKeys[id] {
+                removedKeys.append(key)
+            }
+            coordinator.clusterKeys[id] = nil
+            coordinator.appliedMarkers[id] = nil
+        }
+        var addedKeys: [MapClusterKey: NSObject] = [:]
+        let changed = diff.added + diff.updated.map { $0.new }
+        for update in diff.updated {
+            if let key = coordinator.clusterKeys[update.new.id] {
+                removedKeys.append(key)
+            }
+        }
+        for marker in changed {
+            let key = MapClusterKey(marker: marker)
+            addedKeys[key] = marker.id as NSString
+            coordinator.clusterKeys[marker.id] = key
+            coordinator.appliedMarkers[marker.id] = marker
+        }
+        let description = diff.logDescription(total: coordinator.clusterKeys.count)
+        let syncMs = Self.elapsedMs(since: start)
+        if !removedKeys.isEmpty {
+            clusterer.removeAll(removedKeys)
+        }
+        // 클러스터러는 백그라운드에서 계산하고 완료 콜백을 준다. 동기 구간과 완료까지를 따로 남긴다.
+        clusterer.addAll(addedKeys) {
+            logger.info("Perf(iOS): 클러스터 적용 \(description) diff \(diffMs)ms 동기 \(syncMs)ms 완료 \(Self.elapsedMs(since: start))ms")
+        }
+    }
+
+    static func elapsedMs(since start: Date) -> Int {
+        Int((Date().timeIntervalSince(start) * 1000.0).rounded())
     }
 
     static func makeColor(_ marker: MapMarker) -> UIColor {
@@ -838,6 +1015,7 @@ struct NaverMapPlatformView: View {
     let cameraCommand: MapCameraCommand?
     let locationCommand: MapLocationCommand?
     let markers: [MapMarker]
+    let clustering: MapClustering?
     let overlays: [MapOverlay]
     let appearance: ResolvedMapAppearance
     let selectedMarkerId: String?

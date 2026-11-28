@@ -21,6 +21,9 @@ struct NaverMapView: View {
     var state: NaverMapState? = nil
     /// 지도에 표시할 마커. 호출 측 상태를 값으로 넘기면 플랫폼이 id 기준 diff로 반영한다(M5).
     var markers: [MapMarker] = []
+    /// 값이 있으면 마커를 SDK 클러스터러로 묶어 표시한다(M12). nil이면 개별 마커. 바꾸면 반대쪽 마커를 모두 지우고 다시 올린다.
+    /// 클러스터링 모드에서는 `selectedMarkerId`(정보창)를 지원하지 않는다. leaf 마커는 SDK가 풀로 관리해서 정보창을 붙일 대상이 없다.
+    var clustering: MapClustering? = nil
     /// 폴리라인·폴리곤·원·경로선(M7). 마커와 같은 id 기준 diff로 반영한다.
     var overlays: [MapOverlay] = []
     /// 지도 유형·레이어·야간 모드·UI 컨트롤(M9). 바뀐 항목만 플랫폼이 다시 설정한다.
@@ -79,11 +82,11 @@ private extension NaverMapView {
         let onInfoWindowTap = self.onInfoWindowTap ?? { _ in }
         let appearance = ResolvedMapAppearance(self.appearance, isDarkScheme: self.colorScheme == .dark)
         if self.ignoresSafeArea {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, appearance: appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, clustering: self.clustering, overlays: self.overlays, appearance: appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
                 // 맞닿은 가장자리로만 확장한다(M10). Skip은 닿지 않은 위쪽까지 확장해 위 형제 뷰를 덮었다(M7 관찰).
                 .ignoresSafeArea(.all, edges: edges)
         } else {
-            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, appearance: appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
+            NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, clustering: self.clustering, overlays: self.overlays, appearance: appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
         }
     }
 }
