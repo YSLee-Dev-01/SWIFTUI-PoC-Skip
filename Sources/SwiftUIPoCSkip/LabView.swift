@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Lab 목록에서 push하는 화면 (M10).
+/// Lab 목록에서 push하는 화면 (M10, M11 `lifecycle` 추가).
 enum LabRoute: String, CaseIterable, Identifiable {
     case location
     case style
@@ -8,6 +8,7 @@ enum LabRoute: String, CaseIterable, Identifiable {
     case sheet
     case scroll
     case nested
+    case lifecycle
 
     // MARK: - Properties
     var id: String {
@@ -28,6 +29,8 @@ enum LabRoute: String, CaseIterable, Identifiable {
             return "ScrollView 안의 지도"
         case .nested:
             return "지도 화면 연속 push"
+        case .lifecycle:
+            return "생명주기·해제 반복 (M11)"
         }
     }
 }
@@ -111,6 +114,8 @@ private extension LabView {
             } onPopToRoot: {
                 self.path.removeAll()
             }
+        case .lifecycle:
+            LifecycleDemoView()
         }
     }
 }
