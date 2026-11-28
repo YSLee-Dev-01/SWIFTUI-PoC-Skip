@@ -15,7 +15,7 @@
 | M8 | 실사용 | 현위치 표시 + 권한 요청 흐름 (LocationTrackingMode) | ✅ | `NaverMapState.setLocationTracking`(토큰) + SDK option 콜백으로 실제 모드 반영. 권한 미결정 → 요청 → 허용 시 적용 / 거부 시 에러 로그, 두 경로의 로그가 양쪽에서 정규화 후 동일. API 이동 시 follow → noFollow 자동 전환 반영. Android는 SDK 권한 경로 대신 Compose ActivityResult로 직접 요청 |
 | M9 | 실사용 | 지도 유형·레이어·야간 모드(다크 모드 연동)·기본 UI 컨트롤 | ✅ | `NaverMapView(appearance:)` + 바뀐 항목만 적용. 13단계 getter 재조회 로그 양쪽 동일, 실행 중 시스템 다크 모드 전환이 `nightMode = .system`으로 즉시 반영. iOS는 컨트롤을 위해 루트를 `NMFNaverMapView`로 교체. Android SDK 현위치 버튼의 권한 결과 미전달(M8 우려)을 `activationHook`으로 해결 |
 | M10 | 실사용 | SwiftUI 조합: ZStack 오버레이 UI, NavigationStack push/pop, TabView 전환, sheet, 스크롤 제스처 충돌 | ⚠️ | 실제 터치(idb/adb)로 검증. Android는 ① 카드 배경 터치가 지도로 넘어가고 ② ScrollView·sheet가 지도 드래그를 함께 가져갔다 → 카드 `.onTapGesture`, `TouchClaimingMapView`(requestDisallowIntercept)로 우회 후 iOS와 동일. Android는 push·탭 이탈 시 지도를 해제하므로 공통 카메라 복원(`creationCamera`) 추가. 탭 5개 + Lab(NavigationStack)으로 iOS "더보기"·Android ⚠️ 아이콘 해소 |
-| M11 | 실사용 | 생명주기: 백그라운드/포그라운드 전환, 화면 이탈 시 해제·메모리 누수 | ⬜ | |
+| M11 | 실사용 | 생명주기: 백그라운드/포그라운드 전환, 화면 이탈 시 해제·메모리 누수 | ✅ | 백그라운드 → 복귀: 양쪽 모두 지도·카메라 유지, 백그라운드 중 위치 갱신 중단 후 복귀 시 재개. 생성/해제 반복(iOS 40회, Android 60회)에서 SDK 뷰 객체가 모두 해제되고 메모리 증가폭이 수렴. Android `onLowMemory`는 `ComponentCallbacks2`로 전달, `onSaveInstanceState`는 공통 상태로 대체. iOS는 NavigationStack에 쌓인 지도를 모두 유지한다(지도당 60~78MB) |
 | M12 | 비용 | 성능: 마커 1,000개 이상, 클러스터링 | ⬜ | |
 | M13 | 비용 | Release 빌드(R8), 앱 크기 증가량, 빌드 시간 | ⬜ | |
 | M14 | 비용 | 개발 경험: 공통 코드와 플랫폼별 코드 비율, Android A/B/C안 비교, 디버깅 난이도 | ⬜ | |
@@ -36,7 +36,7 @@
 | M3 | iOS `NMFMapView(frame: .zero)`에서 초기 `moveCamera` 시 좌표 오차(약 120m) | SDK 한계 | 임시 프레임 320×320으로 해결 |
 | M3 | iOS `easing`(in-out) 없음 / `cameraUpdateWithZoomBy` 없음 | SDK 차이 | `.easeIn` 대응 / `NMFCameraUpdateParams.zoom(by:)` |
 | M3 | Kotlin에서 연관값 enum `String(describing:)`이 객체 해시로 출력 | Skip 한계 | `logDescription` 직접 구현 |
-| M3 | Android `AndroidView(factory:)`는 MapView 교체를 반영하지 않을 수 있음 / `onSaveInstanceState`·`onLowMemory` 미전달 | Compose 동작 / 범위 밖 | M11에서 확인 |
+| M3 | Android `AndroidView(factory:)`는 MapView 교체를 반영하지 않을 수 있음 / `onSaveInstanceState`·`onLowMemory` 미전달 | Compose 동작 / 범위 밖 | M11 해소: `onLowMemory`는 `ComponentCallbacks2`로 전달, `onSaveInstanceState`는 공통 상태로 대체 |
 | M4 | Android `MapView` 리사이즈(회전) 시 `onCameraChange(developer, false)`만 오고 `onCameraIdle`이 오지 않는다(iOS는 옴) | SDK 한계 | 우회: 100ms 동안 idle·후속 change가 없으면 idle 합성. 임계값은 에뮬레이터 기준 |
 | M4 | iOS `cameraIsChanging`이 Android `onCameraChange`보다 2~9배 자주 호출된다 / `animated` 인자 없음 | SDK 차이 | 그대로 둠(프레임 단위로 합쳐짐) / will 값 재사용 |
 | M4 | `keepCamera = true` 패딩 변경은 카메라 이벤트를 내지 않아 `contentPadding` 원인이 관찰되지 않는다 | SDK 사양 | 기록만 |
@@ -61,5 +61,9 @@
 | M10 | Android: `MapView`가 처리한 드래그를 부모 Compose(ScrollView·sheet)도 받아 함께 스크롤·닫힘 | Compose 상호운용 | 우회: `TouchClaimingMapView`(ACTION_DOWN에서 `requestDisallowInterceptTouchEvent`). Compose 소비 방식은 지도 제스처까지 취소돼 실패 |
 | M10 | Android: 포인터 입력 없는 SwiftUI 뷰의 터치가 아래 `AndroidView`로 넘어감(iOS는 막힘) | Skip/Compose 차이 | 우회: 지도 위 카드에 `.onTapGesture { }` |
 | M10 | Skip: `.contentShape` 미지원 / `View` 확장 함수는 접근 제어와 무관하게 Kotlin public | Skip 한계 | 사용 안 함 / `.modifier(...)` 직접 사용 |
-| M10 | Android(Skip)는 push·탭 이탈 시 지도를 해제(iOS는 유지) → 재생성 시 카메라 초기화 | Skip/Compose 구조 | 공통 `creationCamera` 복원. iOS 지도 다중 유지의 메모리는 M11 |
+| M10 | Android(Skip)는 push·탭 이탈 시 지도를 해제(iOS는 유지) → 재생성 시 카메라 초기화 | Skip/Compose 구조 | 공통 `creationCamera` 복원. M11 측정: iOS는 쌓인 지도 1개당 60~78MB |
 | M10 | Skip `ignoresSafeArea`의 아래·오른쪽 확장은 여전히 판별 불가 | Skip 한계 | 알려진 한계. 가장자리에 닿지 않는 레이아웃은 `ignoresSafeArea: false` |
+| M11 | Android `onLowMemory`가 Compose로 오지 않는다(Skip `MainActivity`는 AppDelegate 로그만 남김) | Skip 앱 셸 구조 | `context.registerComponentCallbacks(ComponentCallbacks2)`로 MapView에 전달 |
+| M11 | Android `onSaveInstanceState`를 `AndroidView` 속 MapView에 전달할 경로가 없다. 프로세스 종료 후 복원하면 `@AppStorage`만 남고 NavigationStack 경로와 화면 상태는 초기화된다 | Compose/Skip 구조 | 전달하지 않음(iOS 기본 동작과 같음) |
+| M11 | iOS는 NavigationStack에 쌓인 지도를 모두 유지해 지도 1개당 60~78MB가 든다(Android는 1개만 유지) | SwiftUI 동작 | 기록. 지도 화면을 연속 push하는 흐름이면 주의 |
+| M11 | (자동화) Android `am start -n`으로 복귀하면 새 Activity가 생긴다 / iOS 메모리 경고를 CLI로 보낼 수 없다 | 도구 | 런처 인텐트 사용 / 미검증 |
