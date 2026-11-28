@@ -16,7 +16,7 @@
 | M9 | 실사용 | 지도 유형·레이어·야간 모드(다크 모드 연동)·기본 UI 컨트롤 | ✅ | `NaverMapView(appearance:)` + 바뀐 항목만 적용. 13단계 getter 재조회 로그 양쪽 동일, 실행 중 시스템 다크 모드 전환이 `nightMode = .system`으로 즉시 반영. iOS는 컨트롤을 위해 루트를 `NMFNaverMapView`로 교체. Android SDK 현위치 버튼의 권한 결과 미전달(M8 우려)을 `activationHook`으로 해결 |
 | M10 | 실사용 | SwiftUI 조합: ZStack 오버레이 UI, NavigationStack push/pop, TabView 전환, sheet, 스크롤 제스처 충돌 | ⚠️ | 실제 터치(idb/adb)로 검증. Android는 ① 카드 배경 터치가 지도로 넘어가고 ② ScrollView·sheet가 지도 드래그를 함께 가져갔다 → 카드 `.onTapGesture`, `TouchClaimingMapView`(requestDisallowIntercept)로 우회 후 iOS와 동일. Android는 push·탭 이탈 시 지도를 해제하므로 공통 카메라 복원(`creationCamera`) 추가. 탭 5개 + Lab(NavigationStack)으로 iOS "더보기"·Android ⚠️ 아이콘 해소 |
 | M11 | 실사용 | 생명주기: 백그라운드/포그라운드 전환, 화면 이탈 시 해제·메모리 누수 | ✅ | 백그라운드 → 복귀: 양쪽 모두 지도·카메라 유지, 백그라운드 중 위치 갱신 중단 후 복귀 시 재개. 생성/해제 반복(iOS 40회, Android 60회)에서 SDK 뷰 객체가 모두 해제되고 메모리 증가폭이 수렴. Android `onLowMemory`는 `ComponentCallbacks2`로 전달, `onSaveInstanceState`는 공통 상태로 대체. iOS는 NavigationStack에 쌓인 지도를 모두 유지한다(지도당 60~78MB) |
-| M12 | 비용 | 성능: 마커 1,000개 이상, 클러스터링 | ⬜ | |
+| M12 | 비용 | 성능: 마커 1,000개 이상, 클러스터링 | ⚠️ | 공통 diff로 5,000개 적용: iOS 24~36ms, Android 59~101ms. Android는 처음 1.7초가 걸렸는데, Skip 컬렉션 함정(클래스 프로퍼티 쓰기마다 전체 복사, `Set.insert` O(n))을 고쳐 17배 빨라졌다. 클러스터링은 `NaverMapView(clustering:)`로 양쪽에서 동작하고 leaf 탭도 올라온다. iOS `NMCClusterer`는 기본 설정에서 5,000개에 27초가 걸려, 인덱싱 줌을 제한하면(`minZoom`) 51ms. 클러스터 모드에서는 정보창 미지원 |
 | M13 | 비용 | Release 빌드(R8), 앱 크기 증가량, 빌드 시간 | ⬜ | |
 | M14 | 비용 | 개발 경험: 공통 코드와 플랫폼별 코드 비율, Android A/B/C안 비교, 디버깅 난이도 | ⬜ | |
 
@@ -67,3 +67,7 @@
 | M11 | Android `onSaveInstanceState`를 `AndroidView` 속 MapView에 전달할 경로가 없다. 프로세스 종료 후 복원하면 `@AppStorage`만 남고 NavigationStack 경로와 화면 상태는 초기화된다 | Compose/Skip 구조 | 전달하지 않음(iOS 기본 동작과 같음) |
 | M11 | iOS는 NavigationStack에 쌓인 지도를 모두 유지해 지도 1개당 60~78MB가 든다(Android는 1개만 유지) | SwiftUI 동작 | 기록. 지도 화면을 연속 push하는 흐름이면 주의 |
 | M11 | (자동화) Android `am start -n`으로 복귀하면 새 Activity가 생긴다 / iOS 메모리 경고를 CLI로 보낼 수 없다 | 도구 | 런처 인텐트 사용 / 미검증 |
+| M12 | Skip: 클래스 프로퍼티 컬렉션에 반복해서 쓰면(`state.dict[k] = v`, `self.array.append`) 쓸 때마다 저장소 전체가 복사된다(sref 공유 → 쓰기 때 복사). 5,000개에서 메인 스레드 1~2초 멈춤 | Skip 한계 | 지역 사본을 고친 뒤 한 번 대입. 컴파일러가 잡지 못하는 성능 함정 |
+| M12 | Skip: `Set.insert`가 `indexOf` 선형 탐색이라 O(n) | Skip 한계 | 큰 집합은 `Dictionary`. `MapOverlayDiff`에도 같은 패턴이 남아 있다(개수가 적어 보류) |
+| M12 | iOS `NMCClusterer` 기본 설정(인덱싱 줌 0~20)은 1,000개 1.2초, 5,000개 27초(Android 0.1~0.3초). 원인은 SDK 내부 `NMCBulkDistanceStrategy` | SDK 한계 | `MapClustering.minZoom` → ComplexBuilder로 인덱싱 줌 제한(10~16에서 51ms) |
+| M12 | 클러스터 모드에서는 정보창(`selectedMarkerId`)을 붙일 수 없다 / Android ComplexBuilder에는 화면 거리 설정이 없다 | SDK 구조 | 미지원으로 문서화 / 줌 제한 모드는 70 고정 |
