@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import java.util.ArrayList
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -80,6 +81,28 @@ struct NaverMapPlatformView: View {
 /// 모듈명이나 Skip 복사 규칙이 바뀌면 런타임에 `fromAsset`이 실패한다(컴파일 타임에 잡히지 않음 → 에러 로그 + 기본 아이콘).
 /// 이미지셋 안의 파일은 `<name>@3x.png` 한 장으로 둔다.
 private let skipAssetCatalogPath = "swift/uipo/cskip/Resources/Module.xcassets"
+
+/// 터치가 시작되면 부모에게 가로채기 금지를 요청하는 `MapView`(M10).
+///
+/// `MapView`가 드래그를 처리해도 Compose 쪽에서는 소비되지 않은 이벤트로 남아, 부모 `ScrollView`·sheet가
+/// 같은 드래그로 함께 스크롤되거나 닫혔다(실측). Compose `AndroidView`는 안쪽 View의
+/// `requestDisallowInterceptTouchEvent(true)`를 받으면 그 제스처 동안 부모 Compose에 이벤트를 넘기지 않는다.
+/// (Compose modifier로 이벤트를 소비하면 AndroidView가 View에 취소를 보내 지도 제스처까지 멈췄다 — 실측)
+final class TouchClaimingMapView: MapView {
+    // MARK: - Init
+    init(context: Context, options: NaverMapOptions) {
+        super.init(context, options)
+    }
+
+    // MARK: - Method
+    override func dispatchTouchEvent(_ event: MotionEvent) -> Bool {
+        // 부모 ViewGroup은 다음 ACTION_DOWN에서 이 플래그를 초기화하므로, 제스처 시작마다 다시 요청한다.
+        if event.actionMasked == MotionEvent.ACTION_DOWN {
+            self.parent?.requestDisallowInterceptTouchEvent(true)
+        }
+        return super.dispatchTouchEvent(event)
+    }
+}
 
 /// 정보창 텍스트 어댑터(M6). SDK 추상 클래스 `InfoWindow.DefaultTextAdapter`를 transpiled Swift에서 상속한다(A안).
 final class NaverInfoTextAdapter: InfoWindow.DefaultTextAdapter {
@@ -179,7 +202,7 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
     let mapView = remember(lifecycle) {
         let target = LatLng(initialCamera.target.latitude, initialCamera.target.longitude)
         let options = NaverMapOptions().camera(CameraPosition(target, initialCamera.zoom))
-        return MapView(context, options)
+        return TouchClaimingMapView(context: context, options: options)
     }
     // 이미 있던 명령은 재생하지 않는다(지도를 다시 만들면 initialCamera부터 시작).
     let mapState = remember(mapView) { NaverMapAndroidState(appliedCommandId: cameraCommand?.id, appliedLocationCommandId: locationCommand?.id) }

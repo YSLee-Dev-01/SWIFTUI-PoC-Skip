@@ -34,6 +34,14 @@ final class NaverMapState {
     private(set) var userLocation: MapUserLocation?
     /// 검증용: 받은 위치 갱신 수.
     private(set) var locationUpdateCount = 0
+    /// M10: 마지막 idle 카메라. 지도가 다시 만들어질 때(Android 탭 전환, push/pop 재생성) 복원에 쓴다.
+    /// 관찰하지 않는 값이라 body에서 읽어도 재평가를 일으키지 않는다.
+    @ObservationIgnored private var restorableCamera: MapCamera?
+
+    /// 지도를 만들 때 쓸 카메라. 이전 지도의 마지막 idle 카메라가 있으면 그것, 없으면 `initialCamera`.
+    var creationCamera: MapCamera {
+        self.restorableCamera ?? self.initialCamera
+    }
 
     // MARK: - Init
     init(initialCamera: MapCamera = MapCamera.seoulCityHall) {
@@ -107,11 +115,14 @@ final class NaverMapState {
             self.camera = camera
             self.liveCamera = camera
             self.visibleBounds = bounds
+            self.restorableCamera = camera
             let reason = self.lastChangeReason?.rawValue ?? "-"
             logger.info("Camera: idle reason=\(reason) \(describeCamera(latitude: camera.target.latitude, longitude: camera.target.longitude, zoom: camera.zoom)) 누적 이벤트=\(self.changeEventCount)")
         case .destroyed:
             // 해제 구간에 보낸 명령은 새 지도에 재생되지 않으므로 ready를 내린다(M4 리뷰).
             self.isMapReady = false
+            // 이동 도중 해제돼도 다음 지도가 마지막으로 보인 위치에서 시작하게 한다(M10 리뷰).
+            self.restorableCamera = self.liveCamera
             self.isMoving = false
             // 새 지도는 현위치 모드 none으로 시작한다(명령은 재생하지 않는다, M8).
             self.locationTrackingMode = .none

@@ -46,7 +46,7 @@ struct NaverMapView: View {
         GeometryReader { proxy in
             let insets = self.ignoresSafeArea ? Self.adjacentInsets(proxy.safeAreaInsets, safeFrame: proxy.frame(in: .global)) : EdgeInsets()
             let info = MapLayoutInfo(size: proxy.size, insets: insets)
-            self.platformMap(insets: insets)
+            self.platformMap(insets: insets, edges: Self.expandedEdges(insets: insets))
                 .onAppear {
                     self.onLayoutChange?(info)
                 }
@@ -60,9 +60,10 @@ struct NaverMapView: View {
 // MARK: - View
 private extension NaverMapView {
     @ViewBuilder
-    func platformMap(insets: EdgeInsets) -> some View {
+    func platformMap(insets: EdgeInsets, edges: Edge.Set) -> some View {
         // state의 프로퍼티를 body에서 읽어야 관찰이 등록되고, 명령이 바뀔 때 플랫폼 뷰가 갱신된다.
-        let initialCamera = self.state?.initialCamera ?? MapCamera.seoulCityHall
+        // 지도를 새로 만들 때 쓸 카메라: 이전 지도가 있었으면 마지막 idle 카메라로 복원한다(M10). 관찰하지 않는 값이다.
+        let initialCamera = self.state?.creationCamera ?? MapCamera.seoulCityHall
         let cameraCommand = self.state?.cameraCommand
         let locationCommand = self.state?.locationCommand
         // 지도 → Swift(M4). 카메라 값(camera/liveCamera)은 여기서 읽지 않는다 — 읽으면 지도가 움직일 때마다 이 body가 다시 평가된다.
@@ -79,7 +80,8 @@ private extension NaverMapView {
         let appearance = ResolvedMapAppearance(self.appearance, isDarkScheme: self.colorScheme == .dark)
         if self.ignoresSafeArea {
             NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, appearance: appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
-                .ignoresSafeArea()
+                // 맞닿은 가장자리로만 확장한다(M10). Skip은 닿지 않은 위쪽까지 확장해 위 형제 뷰를 덮었다(M7 관찰).
+                .ignoresSafeArea(.all, edges: edges)
         } else {
             NaverMapPlatformView(contentInsets: insets, initialCamera: initialCamera, cameraCommand: cameraCommand, locationCommand: locationCommand, markers: self.markers, overlays: self.overlays, appearance: appearance, selectedMarkerId: self.selectedMarkerId, onCameraEvent: onCameraEvent, onLocationEvent: onLocationEvent, onMarkerTap: onMarkerTap, onMapTap: onMapTap, onInfoWindowTap: onInfoWindowTap)
         }
@@ -88,6 +90,19 @@ private extension NaverMapView {
 
 // MARK: - Method
 private extension NaverMapView {
+    /// 지도가 확장할 가장자리. 위·왼쪽은 실제로 맞닿았을 때만(inset이 0이 아님) 확장한다.
+    /// 아래·오른쪽은 판별할 수 없어 항상 포함한다(iOS는 닿지 않으면 무시되고, Skip은 M2 규칙대로 `ignoresSafeArea: false`로 피한다).
+    static func expandedEdges(insets: EdgeInsets) -> Edge.Set {
+        var edges: Edge.Set = [.bottom, .trailing]
+        if insets.top > 0.0 {
+            edges.insert(.top)
+        }
+        if insets.leading > 0.0 {
+            edges.insert(.leading)
+        }
+        return edges
+    }
+
     /// 화면 가장자리에 실제로 닿은 쪽의 inset만 남긴다.
     ///
     /// iOS의 `safeAreaInsets`는 이미 맞닿은 가장자리만 보고하지만, Skip(Android)은 창 전체 기준 값(예: 상태바 24dp)을
