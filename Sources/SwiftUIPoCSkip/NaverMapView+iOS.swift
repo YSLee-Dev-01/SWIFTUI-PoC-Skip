@@ -67,6 +67,7 @@ struct NaverMapPlatformView: UIViewRepresentable {
         self.applyInfoWindow(coordinator: coordinator)
         self.applyOverlays(to: mapView, coordinator: coordinator)
         self.applyAppearance(to: naverMapView, coordinator: coordinator)
+        MapInstanceTracker.created(platform: "iOS")
         // makeUIView(뷰 업데이트) 도중에 Observable 상태를 바꾸지 않도록 다음 런루프에서 알린다.
         DispatchQueue.main.async { [weak mapView, weak coordinator] in
             guard let mapView, let coordinator, !coordinator.isDismantled else {
@@ -119,6 +120,46 @@ struct NaverMapPlatformView: UIViewRepresentable {
         let onCameraEvent = coordinator.onCameraEvent
         DispatchQueue.main.async {
             onCameraEvent(.destroyed)
+        }
+        // M11: 해제 후 SDK 뷰와 Coordinator가 실제로 메모리에서 사라지는지 확인한다(SwiftUI가 참조를 놓을 시간을 준다).
+        MapInstanceTracker.released(platform: "iOS")
+        Self.checkDeallocation(probe: MapDeallocationProbe(naverMapView: naverMapView, coordinator: coordinator), intervals: [1.0, 4.0, 10.0], elapsed: 0.0)
+    }
+}
+
+// MARK: - Lifecycle (M11)
+/// 해제 확인용 weak 참조 묶음. 재확인 사이에 강한 참조를 들고 있지 않도록 이 객체만 넘긴다(M11 리뷰).
+@MainActor
+final class MapDeallocationProbe {
+    // MARK: - Properties
+    weak var naverMapView: NMFNaverMapView?
+    weak var coordinator: AnyObject?
+
+    // MARK: - Init
+    init(naverMapView: NMFNaverMapView, coordinator: AnyObject) {
+        self.naverMapView = naverMapView
+        self.coordinator = coordinator
+    }
+}
+
+private extension NaverMapPlatformView {
+    /// 해제한 지도의 weak 참조가 비었는지 확인한다. 하나라도 남아 있으면 간격을 늘려 다시 확인한다(늦은 해제와 누수 구분).
+    /// `intervals`는 확인 사이 간격(초)이다. [1, 4, 10]이면 누적 1초·5초·15초에 확인한다.
+    static func checkDeallocation(probe: MapDeallocationProbe, intervals: [Double], elapsed: Double) {
+        guard let interval = intervals.first else {
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + interval) {
+            let total = elapsed + interval
+            let remaining = Array(intervals.dropFirst())
+            let isDeallocated = probe.naverMapView == nil && probe.coordinator == nil
+            if !isDeallocated && !remaining.isEmpty {
+                logger.info("Lifecycle(iOS): 해제 확인 \(Int(total * 1000.0))ms 아직 남아 있음 → 재확인")
+                Self.checkDeallocation(probe: probe, intervals: remaining, elapsed: total)
+                return
+            }
+            let detail = "NMFNaverMapView=\(probe.naverMapView == nil ? "nil" : "있음") Coordinator=\(probe.coordinator == nil ? "nil" : "있음") \(Int(total * 1000.0))ms"
+            MapInstanceTracker.reportDeallocation(platform: "iOS", isDeallocated: isDeallocated, detail: detail)
         }
     }
 }

@@ -2,12 +2,15 @@
 import SwiftUI
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
+import java.lang.ref.WeakReference
 import java.util.ArrayList
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -104,6 +107,37 @@ final class TouchClaimingMapView: MapView {
     }
 }
 
+/// M11: 시스템 메모리 경고를 `MapView.onLowMemory()`로 전달한다. Compose에는 Activity의 onLowMemory를 받는 경로가 없어 Context 콜백으로 받는다.
+/// `onTrimMemory`는 `RUNNING_CRITICAL` 이상만 전달한다. `UI_HIDDEN`(화면이 가려질 때마다 옴)에서 캐시를 비우면 복귀할 때 타일을 다시 받아야 한다.
+/// `BACKGROUND`(40) 이상은 백그라운드 앱이 종료 후보가 됐다는 신호라 의도적으로 전달한다. 저수준에서 `onLowMemory`와 함께 오면 두 번 호출될 수 있지만 캐시 정리라 무해하다.
+final class MapMemoryCallbacks: ComponentCallbacks2 {
+    // MARK: - Properties
+    let mapView: MapView
+
+    // MARK: - Init
+    init(mapView: MapView) {
+        self.mapView = mapView
+    }
+
+    // MARK: - Method
+    override func onTrimMemory(_ level: Int) {
+        guard level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL && level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN else {
+            logger.info("Lifecycle(Android): onTrimMemory level=\(level) → 전달 안 함")
+            return
+        }
+        logger.info("Lifecycle(Android): onTrimMemory level=\(level) → MapView.onLowMemory")
+        self.mapView.onLowMemory()
+    }
+
+    override func onLowMemory() {
+        logger.info("Lifecycle(Android): onLowMemory → MapView.onLowMemory")
+        self.mapView.onLowMemory()
+    }
+
+    override func onConfigurationChanged(_ newConfig: Configuration) {
+    }
+}
+
 /// 정보창 텍스트 어댑터(M6). SDK 추상 클래스 `InfoWindow.DefaultTextAdapter`를 transpiled Swift에서 상속한다(A안).
 final class NaverInfoTextAdapter: InfoWindow.DefaultTextAdapter {
     // MARK: - Properties
@@ -118,6 +152,36 @@ final class NaverInfoTextAdapter: InfoWindow.DefaultTextAdapter {
     override func getText(_ infoWindow: InfoWindow) -> CharSequence {
         return self.text
     }
+}
+
+/// M11: 해제한 MapView가 GC 뒤 실제로 사라지는지 확인한다. Compose가 슬롯을 비울 시간을 준 뒤 GC를 요청하고,
+/// 아직 남아 있으면 간격을 늘려 다시 확인한다(첫 확인에서 남는 경우가 있어 늦은 해제와 누수를 구분한다).
+/// `intervals`는 확인 사이 간격(ms)이다. [1000, 4000, 10000]이면 누적 약 1.5초·6초·16.5초(GC 대기 500ms 포함)에 확인한다.
+/// `Runtime.gc()`는 힌트일 뿐이므로 "사라짐"만 확정이고, "남아 있음"은 heap 덤프로 확인해야 한다.
+func reportDeallocation(of mapView: MapView) {
+    let reference = WeakReference<MapView>(mapView)
+    checkDeallocation(reference: reference, handler: Handler(Looper.getMainLooper()), intervals: [1000, 4000, 10000], elapsed: 0)
+}
+
+private func checkDeallocation(reference: WeakReference<MapView>, handler: Handler, intervals: [Int], elapsed: Int) {
+    guard let delay = intervals.first else {
+        return
+    }
+    handler.postDelayed({
+        java.lang.Runtime.getRuntime().gc()
+        handler.postDelayed({
+            let total = elapsed + delay + 500
+            let isDeallocated = reference.get() == nil
+            let remaining = Array(intervals.dropFirst())
+            // 아직 남아 있고 재확인 기회가 있으면 결과를 미룬다.
+            if !isDeallocated && !remaining.isEmpty {
+                logger.info("Lifecycle(Android): 해제 확인 \(total)ms 아직 남아 있음 → 재확인")
+                checkDeallocation(reference: reference, handler: handler, intervals: remaining, elapsed: total)
+                return
+            }
+            MapInstanceTracker.reportDeallocation(platform: "Android", isDeallocated: isDeallocated, detail: "MapView=\(isDeallocated ? "nil" : "있음") \(total)ms")
+        }, Int64(500))
+    }, Int64(delay))
 }
 
 /// MapView 하나에 대한 적용 상태(여백·카메라 명령).
@@ -192,7 +256,8 @@ final class NaverMapAndroidState {
 /// - 관찰자를 등록하면 현재 상태까지의 이벤트(ON_CREATE → ON_START → ON_RESUME)가 순서대로 재생된다.
 /// - 화면을 떠날 때(또는 Activity 파괴 시)(onDispose)는 관찰자를 해제하고, 현재 상태에 맞춰 onPause/onStop 후 onDestroy를 호출한다.
 /// - 카메라 리스너(M4)는 생명주기 관찰자를 붙인 직후 `getMapAsync`로 한 번 등록하고, onDispose에서 해제한다.
-/// - onSaveInstanceState / onLowMemory 전달은 M11에서 다룬다.
+/// - onLowMemory는 `MapMemoryCallbacks`로 전달한다(M11). onSaveInstanceState는 전달하지 않는다:
+///   `onCreate(nil)`로 만들고 저장한 Bundle을 돌려줄 경로가 Compose에 없으므로, 카메라는 공통 `creationCamera`로 복원한다.
 @Composable
 func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialCamera: MapCamera, cameraCommand: MapCameraCommand?, locationCommand: MapLocationCommand?, markers: [MapMarker], overlays: [MapOverlay], appearance: ResolvedMapAppearance, selectedMarkerId: String?, onCameraEvent: (MapCameraEvent) -> Void, onLocationEvent: (MapLocationEvent) -> Void, onMarkerTap: (String) -> Void, onMapTap: (MapCoordinate) -> Void, onInfoWindowTap: (String) -> Void) {
     let context = LocalContext.current
@@ -240,14 +305,19 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
         let observer = LifecycleEventObserver { _, event in
             switch event {
             case Lifecycle.Event.ON_CREATE:
+                logger.info("Lifecycle(Android): MapView onCreate")
                 mapView.onCreate(nil)
             case Lifecycle.Event.ON_START:
+                logger.info("Lifecycle(Android): MapView onStart")
                 mapView.onStart()
             case Lifecycle.Event.ON_RESUME:
+                logger.info("Lifecycle(Android): MapView onResume")
                 mapView.onResume()
             case Lifecycle.Event.ON_PAUSE:
+                logger.info("Lifecycle(Android): MapView onPause")
                 mapView.onPause()
             case Lifecycle.Event.ON_STOP:
+                logger.info("Lifecycle(Android): MapView onStop")
                 mapView.onStop()
             default:
                 // ON_DESTROY는 onDispose에서 한 번만 처리한다.
@@ -255,6 +325,9 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
             }
         }
         lifecycle.addObserver(observer)
+        MapInstanceTracker.created(platform: "Android")
+        let memoryCallbacks = MapMemoryCallbacks(mapView: mapView)
+        context.registerComponentCallbacks(memoryCallbacks)
         // addObserver가 ON_CREATE까지 재생한 뒤라 getMapAsync를 불러도 된다.
         mapState.isDisposed = false
         mapView.getMapAsync { naverMap in
@@ -297,6 +370,9 @@ func NaverMapAndroidView(modifier: Modifier, contentInsets: EdgeInsets, initialC
                 mapView.onStop()
             }
             mapView.onDestroy()
+            context.unregisterComponentCallbacks(memoryCallbacks)
+            MapInstanceTracker.released(platform: "Android")
+            reportDeallocation(of: mapView)
         }
     }
 
