@@ -18,7 +18,7 @@
 | M11 | 실사용 | 생명주기: 백그라운드/포그라운드 전환, 화면 이탈 시 해제·메모리 누수 | ✅ | 백그라운드 → 복귀: 양쪽 모두 지도·카메라 유지, 백그라운드 중 위치 갱신 중단 후 복귀 시 재개. 생성/해제 반복(iOS 40회, Android 60회)에서 SDK 뷰 객체가 모두 해제되고 메모리 증가폭이 수렴. Android `onLowMemory`는 `ComponentCallbacks2`로 전달, `onSaveInstanceState`는 공통 상태로 대체. iOS는 NavigationStack에 쌓인 지도를 모두 유지한다(지도당 60~78MB) |
 | M12 | 비용 | 성능: 마커 1,000개 이상, 클러스터링 | ⚠️ | 공통 diff로 5,000개 적용: iOS 24~36ms, Android 59~101ms. Android는 처음 1.7초가 걸렸는데, Skip 컬렉션 함정(클래스 프로퍼티 쓰기마다 전체 복사, `Set.insert` O(n))을 고쳐 17배 빨라졌다. 클러스터링은 `NaverMapView(clustering:)`로 양쪽에서 동작하고 leaf 탭도 올라온다. iOS `NMCClusterer`는 기본 설정에서 5,000개에 27초가 걸려, 인덱싱 줌을 제한하면(`minZoom`) 51ms. 클러스터 모드에서는 정보창 미지원 |
 | M13 | 비용 | Release 빌드(R8), 앱 크기 증가량, 빌드 시간 | ✅ | 코드·R8 규칙 변경 없이 Release가 양쪽에서 동작한다(카메라 결과 M3와 일치, 마커·오버레이·현위치·클러스터링 확인, Android 크래시 0). 크기(SDK 추가 전 템플릿 대비): iOS `.app` +14.3MB(NMapsMap 13.0MB), Android 유니버설 APK +97.8MB(`libnavermap.so` ABI 4종 95.6MB) / arm64만 +27MB(전송 추정 +8MB 안팎). dex 15.7MB 중 Skip 런타임이 5.6MB(keep 규칙). 공통 코드 수정 후 빌드는 iOS 12s, 양쪽 27s. map-sdk에서 R8 stack map 경고 612건(향후 R8 위험) |
-| M14 | 비용 | 개발 경험: 공통 코드와 플랫폼별 코드 비율, Android A/B/C안 비교, 디버깅 난이도 | ⬜ | |
+| M14 | 비용 | 개발 경험: 공통 코드와 플랫폼별 코드 비율, Android A/B/C안 비교, 디버깅 난이도 | ✅ | 지도 래퍼는 공통 23% / iOS 33% / Android 42%(SDK 호출부는 공유 안 됨), 데모 화면은 99% 공통. 같은 기능의 최소 지도를 A(Swift 128줄)·B(Kotlin 102줄)·C(naver-map-compose 51줄)로 만들어 같은 시나리오 로그가 iOS와 일치. C는 idle 누락(Compose 상태 병합)을 SDK 리스너로 우회했고 정보창·클러스터러가 없어 미채택 → **A안 유지, B는 부분 도입**. Skip 문제 14건 중 10건이 런타임에만 드러나 양 플랫폼 로그 비교가 핵심 디버깅 수단. (M13 크기 수치는 C 라이브러리 추가 전 기준, 추가 후 Release APK +147KB) |
 
 ## 안 되는 것 / 걸림돌 목록
 
@@ -74,3 +74,5 @@
 | M13 | R8이 map-sdk jar에 "Expected stack map table… later version of R8 may assume not reachable" 경고 612건 | SDK 한계 | 현재 영향 없음. AGP/R8 업그레이드 때 Release 실행 재확인 |
 | M13 | `libnavermap.so` ABI 4종으로 유니버설 APK 112.8MB | SDK 특성 | AAB(ABI 분할) 배포 전제. arm64 단독 42.0MB |
 | M13 | `SKIP_ACTION=build`는 Release APK를 만들지 않는다 / 새 SPM 경로에서 skipstone 플러그인 검증 실패 | Skip 도구 / 설정 | `SKIP_ACTION=assemble` / `-skipPackagePluginValidation -skipMacroValidation` |
+| M14 | C안(naver-map-compose): `isMoving` 관찰로는 비애니메이션 이동의 idle을 놓친다 / 첫 idle 없음 / 정보창·클러스터러 없음 / 대부분 Experimental API | 라이브러리 설계·범위 | `DisposableMapEffect`로 SDK 리스너 직접 사용, `// SKIP INSERT: @OptIn(...)`. 미채택 |
+| M14 | B안: Kotlin에서 공통 Swift 모델을 쓰려면 Skip 생성 형태(`skip.lib.Array`, `MoveToCase.associated0`)에 의존 | Skip 한계 | 생성 `.kt`를 보고 맞춤. Skip 업그레이드 때 깨질 수 있음 |
