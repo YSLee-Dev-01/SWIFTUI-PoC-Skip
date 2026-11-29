@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Lab 목록에서 push하는 화면 (M10, M11 `lifecycle`, M12 `performance` 추가).
+/// Lab 목록에서 push하는 화면 (M10, M11 `lifecycle`, M12 `performance`, M14 `abc` 추가).
 enum LabRoute: String, CaseIterable, Identifiable {
     case location
     case style
@@ -10,6 +10,7 @@ enum LabRoute: String, CaseIterable, Identifiable {
     case nested
     case lifecycle
     case performance
+    case abc
 
     // MARK: - Properties
     var id: String {
@@ -34,6 +35,8 @@ enum LabRoute: String, CaseIterable, Identifiable {
             return "생명주기·해제 반복 (M11)"
         case .performance:
             return "마커 1,000개 이상·클러스터링 (M12)"
+        case .abc:
+            return "Android 구현 A/B/C 비교 (M14)"
         }
     }
 }
@@ -121,6 +124,8 @@ private extension LabView {
             LifecycleDemoView()
         case .performance:
             PerformanceDemoView()
+        case .abc:
+            AbcDemoView()
         }
     }
 }
