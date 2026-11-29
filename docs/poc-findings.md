@@ -17,7 +17,7 @@
 | M10 | 실사용 | SwiftUI 조합: ZStack 오버레이 UI, NavigationStack push/pop, TabView 전환, sheet, 스크롤 제스처 충돌 | ⚠️ | 실제 터치(idb/adb)로 검증. Android는 ① 카드 배경 터치가 지도로 넘어가고 ② ScrollView·sheet가 지도 드래그를 함께 가져갔다 → 카드 `.onTapGesture`, `TouchClaimingMapView`(requestDisallowIntercept)로 우회 후 iOS와 동일. Android는 push·탭 이탈 시 지도를 해제하므로 공통 카메라 복원(`creationCamera`) 추가. 탭 5개 + Lab(NavigationStack)으로 iOS "더보기"·Android ⚠️ 아이콘 해소 |
 | M11 | 실사용 | 생명주기: 백그라운드/포그라운드 전환, 화면 이탈 시 해제·메모리 누수 | ✅ | 백그라운드 → 복귀: 양쪽 모두 지도·카메라 유지, 백그라운드 중 위치 갱신 중단 후 복귀 시 재개. 생성/해제 반복(iOS 40회, Android 60회)에서 SDK 뷰 객체가 모두 해제되고 메모리 증가폭이 수렴. Android `onLowMemory`는 `ComponentCallbacks2`로 전달, `onSaveInstanceState`는 공통 상태로 대체. iOS는 NavigationStack에 쌓인 지도를 모두 유지한다(지도당 60~78MB) |
 | M12 | 비용 | 성능: 마커 1,000개 이상, 클러스터링 | ⚠️ | 공통 diff로 5,000개 적용: iOS 24~36ms, Android 59~101ms. Android는 처음 1.7초가 걸렸는데, Skip 컬렉션 함정(클래스 프로퍼티 쓰기마다 전체 복사, `Set.insert` O(n))을 고쳐 17배 빨라졌다. 클러스터링은 `NaverMapView(clustering:)`로 양쪽에서 동작하고 leaf 탭도 올라온다. iOS `NMCClusterer`는 기본 설정에서 5,000개에 27초가 걸려, 인덱싱 줌을 제한하면(`minZoom`) 51ms. 클러스터 모드에서는 정보창 미지원 |
-| M13 | 비용 | Release 빌드(R8), 앱 크기 증가량, 빌드 시간 | ⬜ | |
+| M13 | 비용 | Release 빌드(R8), 앱 크기 증가량, 빌드 시간 | ✅ | 코드·R8 규칙 변경 없이 Release가 양쪽에서 동작한다(카메라 결과 M3와 일치, 마커·오버레이·현위치·클러스터링 확인, Android 크래시 0). 크기(SDK 추가 전 템플릿 대비): iOS `.app` +14.3MB(NMapsMap 13.0MB), Android 유니버설 APK +97.8MB(`libnavermap.so` ABI 4종 95.6MB) / arm64만 +27MB(전송 추정 +8MB 안팎). dex 15.7MB 중 Skip 런타임이 5.6MB(keep 규칙). 공통 코드 수정 후 빌드는 iOS 12s, 양쪽 27s. map-sdk에서 R8 stack map 경고 612건(향후 R8 위험) |
 | M14 | 비용 | 개발 경험: 공통 코드와 플랫폼별 코드 비율, Android A/B/C안 비교, 디버깅 난이도 | ⬜ | |
 
 ## 안 되는 것 / 걸림돌 목록
@@ -71,3 +71,6 @@
 | M12 | Skip: `Set.insert`가 `indexOf` 선형 탐색이라 O(n) | Skip 한계 | 큰 집합은 `Dictionary`. `MapOverlayDiff`에도 같은 패턴이 남아 있다(개수가 적어 보류) |
 | M12 | iOS `NMCClusterer` 기본 설정(인덱싱 줌 0~20)은 1,000개 1.2초, 5,000개 27초(Android 0.1~0.3초). 원인은 SDK 내부 `NMCBulkDistanceStrategy` | SDK 한계 | `MapClustering.minZoom` → ComplexBuilder로 인덱싱 줌 제한(10~16에서 51ms) |
 | M12 | 클러스터 모드에서는 정보창(`selectedMarkerId`)을 붙일 수 없다 / Android ComplexBuilder에는 화면 거리 설정이 없다 | SDK 구조 | 미지원으로 문서화 / 줌 제한 모드는 70 고정 |
+| M13 | R8이 map-sdk jar에 "Expected stack map table… later version of R8 may assume not reachable" 경고 612건 | SDK 한계 | 현재 영향 없음. AGP/R8 업그레이드 때 Release 실행 재확인 |
+| M13 | `libnavermap.so` ABI 4종으로 유니버설 APK 112.8MB | SDK 특성 | AAB(ABI 분할) 배포 전제. arm64 단독 42.0MB |
+| M13 | `SKIP_ACTION=build`는 Release APK를 만들지 않는다 / 새 SPM 경로에서 skipstone 플러그인 검증 실패 | Skip 도구 / 설정 | `SKIP_ACTION=assemble` / `-skipPackagePluginValidation -skipMacroValidation` |
