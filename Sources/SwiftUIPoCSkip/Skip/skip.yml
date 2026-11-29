@@ -27,3 +27,5 @@ build:
         - 'implementation("com.naver.maps:map-sdk:3.24.1")'
         # M8: FusedLocationSource가 호출하는 Google 위치 API(LocationRequest.Builder, 21.x)
         - 'implementation("com.google.android.gms:play-services-location:21.3.0")'
+        # M14 C안 비교: 비공식 Compose 래퍼(map-sdk 3.21.0에 의존 → Gradle이 3.24.1로 올려 해석)
+        - 'implementation("io.github.fornewid:naver-map-compose:1.9.0")'
