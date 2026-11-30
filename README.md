@@ -1,8 +1,18 @@
-# SwiftUIPoCSkip — 네이버 지도 × Skip PoC
+# SwiftUIPoCSkip — Skip 실사용 PoC (네이버 지도 · 로컬 DB)
 
-> **검증 질문**: [Skip](https://skip.dev)(Lite, transpiled 모드)으로 작성한 SwiftUI 앱에서 네이버 지도 SDK를 iOS(NMapsMap)와 Android(map-sdk)에 **실사용 수준으로** 붙일 수 있는가? 그렇다면 비용(플랫폼별 코드량, 우회책, 리스크)은 얼마인가?
+> **검증 질문**: [Skip](https://skip.dev)(Lite, transpiled 모드)으로 작성한 SwiftUI 앱에서 아래 두 가지를 **실사용 수준으로** 할 수 있는가? 그렇다면 비용(플랫폼별 코드량, 우회책, 리스크)은 얼마인가?
+>
+> 1. **1단계 (완료)**: 네이버 지도 SDK를 iOS(NMapsMap)와 Android(map-sdk)에 붙일 수 있는가? — M1~M14
+> 2. **2단계 (진행 전)**: 본 프로젝트에서 쓸 로컬 DB를 양 플랫폼에서 쓸 수 있는가? — D1~D4
 
 ## 결론
+
+| 단계 | 상태 |
+|---|---|
+| 1단계 네이버 지도 (M1~M14) | **된다** (아래) |
+| 2단계 로컬 DB (D1~D4) | ⬜ 진행 전. 후보는 [SkipSQL](https://github.com/skiptools/skip-sql). SwiftData는 Skip 문서에 지원 언급이 없어 제외(미검증) |
+
+### 1단계: 네이버 지도
 
 **된다.** 14개 검증 항목 중 ✅ 성공 9 · ⚠️ 우회로 성공 5 · ❌ 불가 0.
 
@@ -32,6 +42,10 @@
 | [M12](docs/poc/M12.md) | 마커 1,000개 이상, 클러스터링 | ⚠️ | 5,000개 적용 iOS 24~36ms / Android 59~101ms. Skip 컬렉션 함정 수정으로 17배 개선 |
 | [M13](docs/poc/M13.md) | Release(R8), 앱 크기, 빌드 시간 | ✅ | 코드·규칙 변경 없이 Release 동작. 크기 증가는 네이티브 `.so`가 대부분 |
 | [M14](docs/poc/M14.md) | 개발 경험, A/B/C안 비교 | ✅ | 화면 코드 99% 공통. A안 유지 |
+| D1 | SkipSQL 설치·CRUD·트랜잭션·마이그레이션 | ⬜ | |
+| D2 | DB → SwiftUI 상태 갱신 | ⬜ | |
+| D3 | 지도 연동(DB 장소 ↔ 마커) | ⬜ | |
+| D4 | 성능·동시성·앱 크기·Release | ⬜ | |
 
 전체 상태 표와 걸림돌 목록은 [`docs/poc-findings.md`](docs/poc-findings.md)에 있다.
 
@@ -39,7 +53,7 @@
 
 *마커 5,000개(M12). 왼쪽부터 iOS 개별, iOS 클러스터, Android 개별, Android 클러스터, Android 줌 18 leaf 마커.*
 
-## 비용
+## 비용 (1단계 기준)
 
 | 구분 | 값 |
 |---|---|
@@ -48,7 +62,7 @@
 | 앱 크기 증가 | iOS `.app` +14.3MB(NMapsMap 13MB). Android 유니버설 APK +97.8MB(ABI 4종 `.so`), arm64만 +27MB → AAB(ABI 분할) 배포 전제 |
 | 빌드 시간 | 공통 코드 수정 후 iOS만 12초, iOS + Android 27초(M3 Pro) |
 
-## 리스크
+## 리스크 (1단계 기준)
 
 - **Skip 함정 대부분이 런타임에만 드러난다.** M1~M13의 Skip 문제 14건 중 10건은 컴파일을 통과했다. 초기화 순서 NPE, 컬렉션 성능, safe area·터치 의미 차이 등이다. 양 플랫폼에서 같은 시나리오를 돌려 로그를 비교하는 검증이 필요하다
 - **`#if SKIP` 코드는 Swift 컴파일러가 검사하지 않는다.** iOS 빌드가 통과해도 Android 컴파일은 실패할 수 있다
@@ -153,4 +167,4 @@ docs/
 
 ## 범위 밖
 
-UI 디자인 완성도, 서버 연동, 검색·지오코딩 REST API, 스토어 배포, 실기기 측정, Skip Fuse(native) 모드.
+UI 디자인 완성도, 서버 연동(DB 서버 동기화 포함), 검색·지오코딩 REST API, 스토어 배포, 실기기 측정, Skip Fuse(native) 모드.

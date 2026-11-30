@@ -1,4 +1,7 @@
-# PoC 검증 결과 (네이버 지도 × Skip)
+# PoC 검증 결과 (Skip 실사용: 네이버 지도 · 로컬 DB)
+
+- 1단계 M1~M14: 네이버 지도 SDK 연동. 2026-11-29 완료
+- 2단계 D1~D4: 로컬 DB(SkipSQL 후보). 2026-11-30 추가, 진행 전
 
 항목별 상세는 `docs/poc/{ID}.md`에 있다.
 상태: ⬜ 미착수 / 🟡 진행 중 / ✅ 성공 / ⚠️ 우회로 성공 / ❌ 불가
@@ -19,6 +22,10 @@
 | M12 | 비용 | 성능: 마커 1,000개 이상, 클러스터링 | ⚠️ | 공통 diff로 5,000개 적용: iOS 24~36ms, Android 59~101ms. Android는 처음 1.7초가 걸렸는데, Skip 컬렉션 함정(클래스 프로퍼티 쓰기마다 전체 복사, `Set.insert` O(n))을 고쳐 17배 빨라졌다. 클러스터링은 `NaverMapView(clustering:)`로 양쪽에서 동작하고 leaf 탭도 올라온다. iOS `NMCClusterer`는 기본 설정에서 5,000개에 27초가 걸려, 인덱싱 줌을 제한하면(`minZoom`) 51ms. 클러스터 모드에서는 정보창 미지원 |
 | M13 | 비용 | Release 빌드(R8), 앱 크기 증가량, 빌드 시간 | ✅ | 코드·R8 규칙 변경 없이 Release가 양쪽에서 동작한다(카메라 결과 M3와 일치, 마커·오버레이·현위치·클러스터링 확인, Android 크래시 0). 크기(SDK 추가 전 템플릿 대비): iOS `.app` +14.3MB(NMapsMap 13.0MB), Android 유니버설 APK +97.8MB(`libnavermap.so` ABI 4종 95.6MB) / arm64만 +27MB(전송 추정 +8MB 안팎). dex 15.7MB 중 Skip 런타임이 5.6MB(keep 규칙). 공통 코드 수정 후 빌드는 iOS 12s, 양쪽 27s. map-sdk에서 R8 stack map 경고 612건(향후 R8 위험) |
 | M14 | 비용 | 개발 경험: 공통 코드와 플랫폼별 코드 비율, Android A/B/C안 비교, 디버깅 난이도 | ✅ | 지도 래퍼는 공통 23% / iOS 33% / Android 42%(SDK 호출부는 공유 안 됨), 데모 화면은 99% 공통. 같은 기능의 최소 지도를 A(Swift 128줄)·B(Kotlin 102줄)·C(naver-map-compose 51줄)로 만들어 같은 시나리오 로그가 iOS와 일치. C는 idle 누락(Compose 상태 병합)을 SDK 리스너로 우회했고 정보창·클러스터러가 없어 미채택 → **A안 유지, B는 부분 도입**. Skip 문제 14건 중 10건이 런타임에만 드러나 양 플랫폼 로그 비교가 핵심 디버깅 수단. (M13 크기 수치는 C 라이브러리 추가 전 기준, 추가 후 Release APK +147KB) |
+| D1 | 기본 | SkipSQL 설치·빌드 + CRUD, 모델 매핑, 트랜잭션, 마이그레이션. SkipSQL / SkipSQLPlus 선택 | ⬜ | |
+| D2 | 기본 | DB → SwiftUI 상태: actor 기반 DB 접근 + `@Observable` 저장소, 쓰기 후 화면 갱신, 재시작 후 유지 | ⬜ | |
+| D3 | 실사용 | 지도 연동: DB 장소 → 마커, 마커 탭 → 수정·삭제 → DB 저장 → 지도 반영 | ⬜ | |
+| D4 | 비용 | 성능(대량 insert/query)·동시성, 앱 크기 증가량, Release(R8) | ⬜ | |
 
 ## 안 되는 것 / 걸림돌 목록
 
