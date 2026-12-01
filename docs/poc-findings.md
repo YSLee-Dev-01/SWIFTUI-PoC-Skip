@@ -1,7 +1,7 @@
 # PoC 검증 결과 (Skip 실사용: 네이버 지도 · 로컬 DB)
 
 - 1단계 M1~M14: 네이버 지도 SDK 연동. 2026-11-29 완료
-- 2단계 D1~D4: 로컬 DB(SkipSQL 후보). 2026-11-30 추가, 진행 전
+- 2단계 D1~D4: 로컬 DB(SkipSQL). 2026-11-30 추가, 진행 중 (D1 완료 2026-12-01)
 
 항목별 상세는 `docs/poc/{ID}.md`에 있다.
 상태: ⬜ 미착수 / 🟡 진행 중 / ✅ 성공 / ⚠️ 우회로 성공 / ❌ 불가
@@ -22,7 +22,7 @@
 | M12 | 비용 | 성능: 마커 1,000개 이상, 클러스터링 | ⚠️ | 공통 diff로 5,000개 적용: iOS 24~36ms, Android 59~101ms. Android는 처음 1.7초가 걸렸는데, Skip 컬렉션 함정(클래스 프로퍼티 쓰기마다 전체 복사, `Set.insert` O(n))을 고쳐 17배 빨라졌다. 클러스터링은 `NaverMapView(clustering:)`로 양쪽에서 동작하고 leaf 탭도 올라온다. iOS `NMCClusterer`는 기본 설정에서 5,000개에 27초가 걸려, 인덱싱 줌을 제한하면(`minZoom`) 51ms. 클러스터 모드에서는 정보창 미지원 |
 | M13 | 비용 | Release 빌드(R8), 앱 크기 증가량, 빌드 시간 | ✅ | 코드·R8 규칙 변경 없이 Release가 양쪽에서 동작한다(카메라 결과 M3와 일치, 마커·오버레이·현위치·클러스터링 확인, Android 크래시 0). 크기(SDK 추가 전 템플릿 대비): iOS `.app` +14.3MB(NMapsMap 13.0MB), Android 유니버설 APK +97.8MB(`libnavermap.so` ABI 4종 95.6MB) / arm64만 +27MB(전송 추정 +8MB 안팎). dex 15.7MB 중 Skip 런타임이 5.6MB(keep 규칙). 공통 코드 수정 후 빌드는 iOS 12s, 양쪽 27s. map-sdk에서 R8 stack map 경고 612건(향후 R8 위험) |
 | M14 | 비용 | 개발 경험: 공통 코드와 플랫폼별 코드 비율, Android A/B/C안 비교, 디버깅 난이도 | ✅ | 지도 래퍼는 공통 23% / iOS 33% / Android 42%(SDK 호출부는 공유 안 됨), 데모 화면은 99% 공통. 같은 기능의 최소 지도를 A(Swift 128줄)·B(Kotlin 102줄)·C(naver-map-compose 51줄)로 만들어 같은 시나리오 로그가 iOS와 일치. C는 idle 누락(Compose 상태 병합)을 SDK 리스너로 우회했고 정보창·클러스터러가 없어 미채택 → **A안 유지, B는 부분 도입**. Skip 문제 14건 중 10건이 런타임에만 드러나 양 플랫폼 로그 비교가 핵심 디버깅 수단. (M13 크기 수치는 C 라이브러리 추가 전 기준, 추가 후 Release APK +147KB) |
-| D1 | 기본 | SkipSQL 설치·빌드 + CRUD, 모델 매핑, 트랜잭션, 마이그레이션. SkipSQL / SkipSQLPlus 선택 | ⬜ | |
+| D1 | 기본 | SkipSQL 설치·빌드 + CRUD, 모델 매핑, 트랜잭션, 마이그레이션. SkipSQL / SkipSQLPlus 선택 | ✅ | SkipSQL 0.16.1, 플랫폼별 코드 0줄로 양쪽 12/12 통과(CRUD·SQLCodable·커밋/롤백·v1→v2·다운그레이드 차단). SQLite iOS 3.51.0 / Android API 34 3.39.2. SkipSQL 채택, Plus는 암호화·FTS·JSON·UPSERT가 minSdk 28~33에서 필요할 때만(Plus 빌드는 NDK 미설치로 미검증) |
 | D2 | 기본 | DB → SwiftUI 상태: actor 기반 DB 접근 + `@Observable` 저장소, 쓰기 후 화면 갱신, 재시작 후 유지 | ⬜ | |
 | D3 | 실사용 | 지도 연동: DB 장소 → 마커, 마커 탭 → 수정·삭제 → DB 저장 → 지도 반영 | ⬜ | |
 | D4 | 비용 | 성능(대량 insert/query)·동시성, 앱 크기 증가량, Release(R8) | ⬜ | |
@@ -83,3 +83,7 @@
 | M13 | `SKIP_ACTION=build`는 Release APK를 만들지 않는다 / 새 SPM 경로에서 skipstone 플러그인 검증 실패 | Skip 도구 / 설정 | `SKIP_ACTION=assemble` / `-skipPackagePluginValidation -skipMacroValidation` |
 | M14 | C안(naver-map-compose): `isMoving` 관찰로는 비애니메이션 이동의 idle을 놓친다 / 첫 idle 없음 / 정보창·클러스터러 없음 / 대부분 Experimental API | 라이브러리 설계·범위 | `DisposableMapEffect`로 SDK 리스너 직접 사용, `// SKIP INSERT: @OptIn(...)`. 미채택 |
 | M14 | B안: Kotlin에서 공통 Swift 모델을 쓰려면 Skip 생성 형태(`skip.lib.Array`, `MoveToCase.associated0`)에 의존 | Skip 한계 | 생성 `.kt`를 보고 맞춤. Skip 업그레이드 때 깨질 수 있음 |
+| D1 | Kotlin에서 `Int64 == 정수 리터럴`이 `Long == Int`로 컴파일 실패(iOS 빌드는 통과) | Skip 한계 | `Int64(n)`으로 명시 |
+| D1 | SkipSQL `migrate`는 DB가 앱보다 새 스키마면 Swift 범위 트랩(크래시) | 라이브러리 설계 | 래퍼에서 `userVersion` 비교 후 `newerSchema` throw |
+| D1 | iOS `Date`를 REAL(1970 기준)로 왕복하면 `==`가 false(Android는 true) | 플랫폼 차이 | 허용 오차 비교 또는 정수 ms 저장 |
+| D1 | minSdk 28 기기의 시스템 SQLite(문서상 3.22)에는 UPSERT·RETURNING·DROP COLUMN·JSON이 없다(미검증) | 플랫폼 특성 | SQL을 3.22 문법으로 제한하거나 SkipSQLPlus. Plus 빌드는 NDK 필요(미설치, 미검증) |
