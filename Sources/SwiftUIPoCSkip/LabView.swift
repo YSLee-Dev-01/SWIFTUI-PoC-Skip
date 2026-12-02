@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Lab 목록에서 push하는 화면 (M10, M11 `lifecycle`, M12 `performance`, M14 `abc`, D1 `database` 추가).
+/// Lab 목록에서 push하는 화면 (M10, M11 `lifecycle`, M12 `performance`, M14 `abc`, D1 `database`, D2 `places` 추가).
 enum LabRoute: String, CaseIterable, Identifiable {
     case location
     case style
@@ -12,6 +12,7 @@ enum LabRoute: String, CaseIterable, Identifiable {
     case performance
     case abc
     case database
+    case places
 
     // MARK: - Properties
     var id: String {
@@ -40,6 +41,8 @@ enum LabRoute: String, CaseIterable, Identifiable {
             return "Android 구현 A/B/C 비교 (M14)"
         case .database:
             return "로컬 DB SkipSQL (D1)"
+        case .places:
+            return "DB → 화면 갱신 (D2)"
         }
     }
 }
@@ -131,6 +134,8 @@ private extension LabView {
             AbcDemoView()
         case .database:
             DatabaseDemoView()
+        case .places:
+            PlaceListDemoView()
         }
     }
 }

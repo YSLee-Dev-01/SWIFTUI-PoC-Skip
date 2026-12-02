@@ -18,12 +18,18 @@ enum PlaceDatabaseError: Error, CustomStringConvertible {
 /// D1: SkipSQL(`SQLContext`) 래퍼. 장소 테이블의 마이그레이션과 CRUD를 맡는다.
 ///
 /// - SkipSQL 타입(`SQLContext`, `SQLValue`, `SQLCodable` …)은 이 파일 밖으로 내보내지 않는다. 바깥은 `Place`만 쓴다.
-/// - SkipSQL은 잠금·스레드 관리를 하지 않는다 → 한 스레드(D1은 main actor)에서만 쓴다. actor로 감싸는 것은 D2 범위.
+/// - SkipSQL은 잠금·스레드 관리를 하지 않는다 → 한 번에 한 실행 흐름에서만 쓴다. 앱에서는 `PlaceRepository`(actor)가 소유한다(D2).
+/// - D2: `onUpdate` 훅(sqlite3_update_hook)으로 바뀐 행 수를 모은다. 훅은 쓰기 문장을 실행하는 스레드에서 동기로 불리고,
+///   그 안에서 DB를 다시 부르면 안 된다(SQLite 규칙) → 개수만 세고, 소유자가 `takePendingChangeCount()`로 가져간다.
 /// - iOS는 시스템 SQLite3, Android는 SkipFFI(JNA)로 기기 시스템 `libsqlite`를 호출한다(`SQLiteConfiguration.platform`).
 final class PlaceDatabase {
     // MARK: - Properties
     let path: String
     private let context: SQLContext
+    /// 마지막으로 가져간 뒤 훅이 알린 행 변경 수(INSERT/UPDATE/DELETE 행 단위).
+    private var pendingChangeCount = 0
+    /// 마지막 훅 호출이 메인 스레드였는지(검증 로그용).
+    private(set) var isLastHookOnMainThread = false
 
     /// SQLite 라이브러리 버전 (Android는 기기마다 다르다).
     var sqliteVersion: String {
@@ -75,6 +81,15 @@ final class PlaceDatabase {
             self.closeQuietly()
             throw error
         }
+        // 마이그레이션 뒤에 등록한다(스키마 변경 중 행 변경은 알리지 않는다).
+        // iOS: SQLContext → 훅 → self 순환을 끊으려고 weak. Kotlin은 weak가 아니지만(D2) GC가 순환을 처리한다.
+        self.context.onUpdate { [weak self] _, _, _, _ in
+            guard let self else {
+                return
+            }
+            self.pendingChangeCount += 1
+            self.isLastHookOnMainThread = Thread.isMainThread
+        }
     }
 
     // MARK: - Method
@@ -111,6 +126,21 @@ final class PlaceDatabase {
     /// 바뀐(삭제된) 행 수를 돌려준다.
     func delete(id: Int64) throws -> Int {
         try self.context.delete(PlaceRecord.self, where: PlaceRecord.id.equals(SQLValue(id)))
+        return Int(self.context.changes)
+    }
+
+    /// 지금까지 모인 행 변경 수를 돌려주고 0으로 되돌린다.
+    func takePendingChangeCount() -> Int {
+        let count = self.pendingChangeCount
+        self.pendingChangeCount = 0
+        return count
+    }
+
+    /// 전체 삭제. 바뀐 행 수를 돌려준다.
+    ///
+    /// 조건 없는 `DELETE`는 SQLite의 truncate 최적화 때문에 update 훅이 불리지 않는다 → `WHERE 1`로 행 단위 삭제를 강제한다.
+    func deleteAll() throws -> Int {
+        try self.context.exec(sql: "DELETE FROM places WHERE 1")
         return Int(self.context.changes)
     }
 
