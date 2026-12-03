@@ -64,6 +64,17 @@ actor PlaceRepository {
         }
     }
 
+    /// id가 있는 장소의 이름·좌표·메모를 저장한다(D3).
+    func update(_ place: Place, source: String) throws {
+        let database = try self.openedDatabase()
+        try self.write(source: source) {
+            let changed = try database.update(place)
+            if changed == 0 {
+                logger.error("Store: update 대상 없음 id=\(place.id.map { String($0) } ?? "nil")")
+            }
+        }
+    }
+
     func delete(id: Int64, source: String) throws {
         let database = try self.openedDatabase()
         try self.write(source: source) {

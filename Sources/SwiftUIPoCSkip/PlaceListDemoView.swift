@@ -46,8 +46,9 @@ struct PlaceListDemoView: View {
         }
         .onDisappear {
             let state = self.state
+            let session = state.session
             Task {
-                await state.stop()
+                await state.stop(session: session)
             }
         }
     }

@@ -5,7 +5,8 @@ import Observation
 ///
 /// - 상태가 일으킨 쓰기와 다른 경로의 쓰기(동기화 등)가 같은 방식으로 화면에 반영된다.
 /// - 재조회가 겹치면 저장소가 매긴 데이터 버전이 더 큰 스냅샷만 반영한다(늦게 끝난 옛 결과가 새 결과를 덮지 않게).
-/// - 구독은 `start()`/`stop()`으로 명시적으로 관리한다. Skip(Android)은 `[weak self]`를 강한 참조로 바꾸므로 weak로 해제를 기대할 수 없다.
+/// - 구독은 `start()`/`stop(session:)`으로 명시적으로 관리한다. Skip(Android)은 `[weak self]`를 강한 참조로 바꾸므로 weak로 해제를 기대할 수 없다.
+/// - `onDisappear`에서 예약한 `stop`이 곧바로 다시 나타난 화면의 `start` 뒤에 도착할 수 있다 → 세션 번호가 같을 때만 해제한다(D3 리뷰).
 @MainActor
 @Observable
 final class PlaceListState {
@@ -18,6 +19,8 @@ final class PlaceListState {
     @ObservationIgnored let repository: PlaceRepository
     @ObservationIgnored private var appliedVersion = -1
     @ObservationIgnored private var observerId: Int?
+    /// `start()`마다 1씩 오른다. `stop(session:)`은 이 값이 같을 때만 해제한다.
+    @ObservationIgnored private(set) var session = 0
 
     // MARK: - Init
     init(repository: PlaceRepository) {
@@ -27,6 +30,8 @@ final class PlaceListState {
     // MARK: - Method
     /// 변경 알림을 연결하고 첫 로드를 한다. 화면이 나타날 때 부른다.
     func start() async {
+        // 이미 구독 중이어도 세션은 올린다 → 직전 화면 이탈에서 예약된 stop을 무효로 만든다.
+        self.session += 1
         guard self.observerId == nil else {
             return
         }
@@ -40,8 +45,12 @@ final class PlaceListState {
         self.isLoaded = true
     }
 
-    /// 변경 구독을 해제한다. 화면이 사라질 때 부른다.
-    func stop() async {
+    /// 변경 구독을 해제한다. 화면이 사라질 때 그 시점의 `session`을 넘긴다.
+    func stop(session: Int) async {
+        guard session == self.session else {
+            logger.info("Store: 해제 건너뜀 — 세션 \(session) ≠ 현재 \(self.session)(다시 시작됨)")
+            return
+        }
         guard let id = self.observerId else {
             return
         }
@@ -78,6 +87,12 @@ final class PlaceListState {
     func rename(id: Int64, to name: String) async {
         await self.perform("이름 변경") {
             try await self.repository.rename(id: id, to: name, source: "상태")
+        }
+    }
+
+    func update(_ place: Place) async {
+        await self.perform("수정") {
+            try await self.repository.update(place, source: "상태")
         }
     }
 
