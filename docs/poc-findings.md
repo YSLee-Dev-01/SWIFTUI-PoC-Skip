@@ -1,7 +1,7 @@
 # PoC 검증 결과 (Skip 실사용: 네이버 지도 · 로컬 DB)
 
 - 1단계 M1~M14: 네이버 지도 SDK 연동. 2026-11-29 완료
-- 2단계 D1~D4: 로컬 DB(SkipSQL). 2026-11-30 추가, 진행 중 (D1 완료 2026-12-01, D2 완료 2026-12-02)
+- 2단계 D1~D4: 로컬 DB(SkipSQL). 2026-11-30 추가, 진행 중 (D1 완료 2026-12-01, D2 완료 2026-12-02, D3 완료 2026-12-03)
 
 항목별 상세는 `docs/poc/{ID}.md`에 있다.
 상태: ⬜ 미착수 / 🟡 진행 중 / ✅ 성공 / ⚠️ 우회로 성공 / ❌ 불가
@@ -24,7 +24,7 @@
 | M14 | 비용 | 개발 경험: 공통 코드와 플랫폼별 코드 비율, Android A/B/C안 비교, 디버깅 난이도 | ✅ | 지도 래퍼는 공통 23% / iOS 33% / Android 42%(SDK 호출부는 공유 안 됨), 데모 화면은 99% 공통. 같은 기능의 최소 지도를 A(Swift 128줄)·B(Kotlin 102줄)·C(naver-map-compose 51줄)로 만들어 같은 시나리오 로그가 iOS와 일치. C는 idle 누락(Compose 상태 병합)을 SDK 리스너로 우회했고 정보창·클러스터러가 없어 미채택 → **A안 유지, B는 부분 도입**. Skip 문제 14건 중 10건이 런타임에만 드러나 양 플랫폼 로그 비교가 핵심 디버깅 수단. (M13 크기 수치는 C 라이브러리 추가 전 기준, 추가 후 Release APK +147KB) |
 | D1 | 기본 | SkipSQL 설치·빌드 + CRUD, 모델 매핑, 트랜잭션, 마이그레이션. SkipSQL / SkipSQLPlus 선택 | ✅ | SkipSQL 0.16.1, 플랫폼별 코드 0줄로 양쪽 12/12 통과(CRUD·SQLCodable·커밋/롤백·v1→v2·다운그레이드 차단). SQLite iOS 3.51.0 / Android API 34 3.39.2. SkipSQL 채택, Plus는 암호화·FTS·JSON·UPSERT가 minSdk 28~33에서 필요할 때만(Plus 빌드는 NDK 미설치로 미검증) |
 | D2 | 기본 | DB → SwiftUI 상태: actor 기반 DB 접근 + `@Observable` 저장소, 쓰기 후 화면 갱신, 재시작 후 유지 | ✅ | `actor PlaceRepository`(메인 밖 직렬) + SkipSQL `onUpdate` 훅 → 버전 붙은 알림 → `@MainActor @Observable` 상태 재조회. 플랫폼별 코드 0줄, 양쪽 시나리오 5단계·외부 쓰기·재시작 후 유지 통과(반영 20~70ms). Skip은 `[weak self]` 무시·`defer` 안 suspend 불가 → 명시 해제·do/catch |
-| D3 | 실사용 | 지도 연동: DB 장소 → 마커, 마커 탭 → 수정·삭제 → DB 저장 → 지도 반영 | ⬜ | |
+| D3 | 실사용 | 지도 연동: DB 장소 → 마커 표시, 마커 탭 → 수정·삭제 → DB 저장 → 지도 반영 | ✅ | 저장소(D2) + 지도 래퍼(M5)를 조합, 새 플랫폼 코드 0줄. 실제 마커 탭 → sheet 편집·삭제, 추가 모드 지도 탭 → 추가가 DB → 훅 → 마커 diff(생성/갱신/삭제 1:1)로 양쪽 반영(20~56ms). 지도 + 목록 패널 2개 구독 동시 갱신, 재진입 시 해제·재구독. Android는 `ignoresSafeArea: false` 필요(M2) |
 | D4 | 비용 | 성능(대량 insert/query)·동시성, 앱 크기 증가량, Release(R8) | ⬜ | |
 
 ## 안 되는 것 / 걸림돌 목록
@@ -91,3 +91,5 @@
 | D2 | Skip은 `defer`를 일반 람다로 바꿔 그 안의 actor·async 호출이 Kotlin 컴파일 실패(iOS는 통과) | Skip 한계 | do/catch 헬퍼 |
 | D2 | Skip(Android) `@AppStorage`에 쓴 직후 같은 흐름에서 읽으면 이전 값 | Skip 한계 | 지역 값 사용 |
 | D2 | update 훅은 같은 연결의 쓰기만 알린다 / 조건 없는 DELETE는 훅 없음(truncate 최적화) / 롤백돼도 호출됨 | SQLite 사양 | 단일 연결(`PlaceRepository.shared`), `DELETE … WHERE 1`, 실패 시에도 개수 비움 |
+| D3 | Android 지도가 아래 목록 패널·탭바까지 덮음 | Skip 한계(M2 재확인) | `NaverMapView(ignoresSafeArea: false)` |
+| D3 | `onDisappear`의 `stop`이 재진입한 화면의 `start` 뒤에 도착하면 구독이 끊길 수 있음 | 동시성 설계 | `session` 토큰 + `stop(session:)` (재현 미확인) |
