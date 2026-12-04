@@ -1,7 +1,7 @@
 # PoC 검증 결과 (Skip 실사용: 네이버 지도 · 로컬 DB)
 
 - 1단계 M1~M14: 네이버 지도 SDK 연동. 2026-11-29 완료
-- 2단계 D1~D4: 로컬 DB(SkipSQL). 2026-11-30 추가, 진행 중 (D1 완료 2026-12-01, D2 완료 2026-12-02, D3 완료 2026-12-03)
+- 2단계 D1~D4: 로컬 DB(SkipSQL). 2026-11-30 추가, 2026-12-04 완료 (D1 2026-12-01, D2 2026-12-02, D3 2026-12-03, D4 2026-12-04)
 
 항목별 상세는 `docs/poc/{ID}.md`에 있다.
 상태: ⬜ 미착수 / 🟡 진행 중 / ✅ 성공 / ⚠️ 우회로 성공 / ❌ 불가
@@ -25,7 +25,7 @@
 | D1 | 기본 | SkipSQL 설치·빌드 + CRUD, 모델 매핑, 트랜잭션, 마이그레이션. SkipSQL / SkipSQLPlus 선택 | ✅ | SkipSQL 0.16.1, 플랫폼별 코드 0줄로 양쪽 12/12 통과(CRUD·SQLCodable·커밋/롤백·v1→v2·다운그레이드 차단). SQLite iOS 3.51.0 / Android API 34 3.39.2. SkipSQL 채택, Plus는 암호화·FTS·JSON·UPSERT가 minSdk 28~33에서 필요할 때만(Plus 빌드는 NDK 미설치로 미검증) |
 | D2 | 기본 | DB → SwiftUI 상태: actor 기반 DB 접근 + `@Observable` 저장소, 쓰기 후 화면 갱신, 재시작 후 유지 | ✅ | `actor PlaceRepository`(메인 밖 직렬) + SkipSQL `onUpdate` 훅 → 버전 붙은 알림 → `@MainActor @Observable` 상태 재조회. 플랫폼별 코드 0줄, 양쪽 시나리오 5단계·외부 쓰기·재시작 후 유지 통과(반영 20~70ms). Skip은 `[weak self]` 무시·`defer` 안 suspend 불가 → 명시 해제·do/catch |
 | D3 | 실사용 | 지도 연동: DB 장소 → 마커 표시, 마커 탭 → 수정·삭제 → DB 저장 → 지도 반영 | ✅ | 저장소(D2) + 지도 래퍼(M5)를 조합, 새 플랫폼 코드 0줄. 실제 마커 탭 → sheet 편집·삭제, 추가 모드 지도 탭 → 추가가 DB → 훅 → 마커 diff(생성/갱신/삭제 1:1)로 양쪽 반영(20~56ms). 지도 + 목록 패널 2개 구독 동시 갱신, 재진입 시 해제·재구독. Android는 `ignoresSafeArea: false` 필요(M2) |
-| D4 | 비용 | 성능(대량 insert/query)·동시성, 앱 크기 증가량, Release(R8) | ⬜ | |
+| D4 | 비용 | 성능(대량 insert/query)·동시성, 앱 크기 증가량, Release(R8) | ✅ | Release 1만 개: 일괄 insert iOS 0.1s / Android 0.6s, `fetchAll` 15 / 90ms, LIKE·마커 변환 ≤ 17ms(마커 캐시 불필요). 행마다 커밋은 행당 0.5 / 1.4ms → 트랜잭션 필수. actor 하에서 동시 쓰기·읽기 오류 0. 크기 iOS +1.0MB·APK 전송 +0.5MB(SQLite는 OS 것). R8에서 D1~D4 통과(규칙 추가 없음). Skip은 View async 메서드를 Android에서 백그라운드로 돌린다 → `@MainActor` 명시 |
 
 ## 안 되는 것 / 걸림돌 목록
 
@@ -93,3 +93,7 @@
 | D2 | update 훅은 같은 연결의 쓰기만 알린다 / 조건 없는 DELETE는 훅 없음(truncate 최적화) / 롤백돼도 호출됨 | SQLite 사양 | 단일 연결(`PlaceRepository.shared`), `DELETE … WHERE 1`, 실패 시에도 개수 비움 |
 | D3 | Android 지도가 아래 목록 패널·탭바까지 덮음 | Skip 한계(M2 재확인) | `NaverMapView(ignoresSafeArea: false)` |
 | D3 | `onDisappear`의 `stop`이 재진입한 화면의 `start` 뒤에 도착하면 구독이 끊길 수 있음 | 동시성 설계 | `session` 토큰 + `stop(session:)` (재현 미확인) |
+| D4 | Skip(Android)은 SwiftUI View를 MainActor로 보지 않아 View의 `async` 메서드를 `withContext(Dispatchers.Default)`에서 돌린다(iOS는 메인). `Task { @MainActor in }`만으로는 부족 | Skip 한계 | `@MainActor private extension`으로 명시. 기존 D2·D3·M 데모는 미적용(증상 없음, 리스크로 남음) |
+| D4 | 행마다 커밋하면 Android 행당 ~1.4ms / iOS ~0.5ms(묶음 대비 23~50배) | SQLite 특성 | 트랜잭션(`addBatch`) |
+| D4 | Android 일괄 insert가 iOS의 약 6배(1만 개 0.6s) | SkipFFI(JNA) 추정(미검증) | 1만 개 규모는 그대로 둠 |
+| D4 | JNA `libjnidispatch.so`가 ABI 6종(mips 포함) 들어간다(~830KB) | 라이브러리 패키징 | AAB 배포면 무관 |
