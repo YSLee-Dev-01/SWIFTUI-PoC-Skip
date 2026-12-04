@@ -3,14 +3,14 @@
 > **검증 질문**: [Skip](https://skip.dev)(Lite, transpiled 모드)으로 작성한 SwiftUI 앱에서 아래 두 가지를 **실사용 수준으로** 할 수 있는가? 그렇다면 비용(플랫폼별 코드량, 우회책, 리스크)은 얼마인가?
 >
 > 1. **1단계 (완료)**: 네이버 지도 SDK를 iOS(NMapsMap)와 Android(map-sdk)에 붙일 수 있는가? — M1~M14
-> 2. **2단계 (진행 전)**: 본 프로젝트에서 쓸 로컬 DB를 양 플랫폼에서 쓸 수 있는가? — D1~D4
+> 2. **2단계 (완료)**: 본 프로젝트에서 쓸 로컬 DB를 양 플랫폼에서 쓸 수 있는가? — D1~D4
 
 ## 결론
 
 | 단계 | 상태 |
 |---|---|
 | 1단계 네이버 지도 (M1~M14) | **된다** (아래) |
-| 2단계 로컬 DB (D1~D4) | ⬜ 진행 전. 후보는 [SkipSQL](https://github.com/skiptools/skip-sql). SwiftData는 Skip 문서에 지원 언급이 없어 제외(미검증) |
+| 2단계 로컬 DB (D1~D4) | **된다** (아래) |
 
 ### 1단계: 네이버 지도
 
@@ -23,6 +23,14 @@
 <img alt="같은 시나리오 종료 화면: iOS, Android A, B, C" src="docs/images/abc-compare.jpg" width="100%" />
 
 *같은 자동 시나리오를 돌린 뒤의 화면. 왼쪽부터 iOS(`NaverMapView`), Android A안(transpiled Swift), B안(Kotlin), C안(naver-map-compose).*
+
+### 2단계: 로컬 DB
+
+**된다.** 4개 검증 항목 모두 ✅ 성공. [SkipSQL](https://github.com/skiptools/skip-sql) 0.16.1(시스템 SQLite)을 채택했다.
+
+- CRUD·`SQLCodable` 매핑·트랜잭션·마이그레이션(D1), actor 저장소 + 변경 훅 + `@Observable` 상태로 쓰기 후 화면 갱신·재시작 후 유지(D2), DB 장소 ↔ 지도 마커 표시·편집·삭제(D3)가 **플랫폼별 코드 0줄**로 양쪽에서 동작한다
+- 장소 1만 개(Release): `fetchAll` iOS 15ms / Android 90ms, 일괄 insert 0.1s / 0.6s, 마커 변환 17ms 이하. Android R8 Release에서도 규칙 추가 없이 동작한다(D4)
+- 암호화·FTS·JSON·UPSERT를 minSdk 28~33 기기에서 써야 하면 SkipSQLPlus로 바꾼다(Plus 빌드는 NDK 미설치로 미검증). SwiftData·CoreData는 Skip 문서에 지원 언급이 없어 제외했다(미검증)
 
 ## 검증 결과
 
@@ -42,10 +50,10 @@
 | [M12](docs/poc/M12.md) | 마커 1,000개 이상, 클러스터링 | ⚠️ | 5,000개 적용 iOS 24~36ms / Android 59~101ms. Skip 컬렉션 함정 수정으로 17배 개선 |
 | [M13](docs/poc/M13.md) | Release(R8), 앱 크기, 빌드 시간 | ✅ | 코드·규칙 변경 없이 Release 동작. 크기 증가는 네이티브 `.so`가 대부분 |
 | [M14](docs/poc/M14.md) | 개발 경험, A/B/C안 비교 | ✅ | 화면 코드 99% 공통. A안 유지 |
-| D1 | SkipSQL 설치·CRUD·트랜잭션·마이그레이션 | ⬜ | |
-| D2 | DB → SwiftUI 상태 갱신 | ⬜ | |
-| D3 | 지도 연동(DB 장소 ↔ 마커) | ⬜ | |
-| D4 | 성능·동시성·앱 크기·Release | ⬜ | |
+| [D1](docs/poc/D1.md) | SkipSQL 설치·CRUD·트랜잭션·마이그레이션 | ✅ | 양쪽 12/12 통과(커밋/롤백, v1 → v2, 다운그레이드 차단). SQLite iOS 3.51.0 / Android API 34 3.39.2 |
+| [D2](docs/poc/D2.md) | DB → SwiftUI 상태 갱신 | ✅ | actor 저장소 + `onUpdate` 훅 → 버전 알림 → `@Observable` 재조회. 반영 20~70ms, 재시작 후 유지 |
+| [D3](docs/poc/D3.md) | 지도 연동(DB 장소 ↔ 마커) | ✅ | 실제 마커 탭 → 편집·삭제, 지도 탭 → 추가가 DB → 훅 → 마커 diff로 반영(20~56ms). 새 플랫폼 코드 0줄 |
+| [D4](docs/poc/D4.md) | 성능·동시성·앱 크기·Release | ✅ | 1만 개 규모 충분, 동시 쓰기·읽기 오류 0(actor 직렬화). 크기 iOS +1.0MB / APK 전송 +0.5MB. R8 통과 |
 
 전체 상태 표와 걸림돌 목록은 [`docs/poc-findings.md`](docs/poc-findings.md)에 있다.
 
@@ -53,7 +61,7 @@
 
 *마커 5,000개(M12). 왼쪽부터 iOS 개별, iOS 클러스터, Android 개별, Android 클러스터, Android 줌 18 leaf 마커.*
 
-## 비용 (1단계 기준)
+## 비용
 
 | 구분 | 값 |
 |---|---|
@@ -61,14 +69,19 @@
 | 화면 코드 | 데모 11개 화면 1,699줄 중 **99% 공통** |
 | 앱 크기 증가 | iOS `.app` +14.3MB(NMapsMap 13MB). Android 유니버설 APK +97.8MB(ABI 4종 `.so`), arm64만 +27MB → AAB(ABI 분할) 배포 전제 |
 | 빌드 시간 | 공통 코드 수정 후 iOS만 12초, iOS + Android 27초(M3 Pro) |
+| DB 계층 코드 (2단계) | `PlaceDatabase` + `PlaceRepository` + `PlaceListState` 약 570줄, **전부 공통**(iOS 0 · Android 0) |
+| DB 앱 크기 증가 (2단계) | iOS `.app` +1.0MB, Android APK 전송 추정 +0.5MB. SQLite는 양쪽 모두 OS 것을 쓴다(Android는 JNA `libjnidispatch.so` 추가) |
 
-## 리스크 (1단계 기준)
+## 리스크
 
 - **Skip 함정 대부분이 런타임에만 드러난다.** M1~M13의 Skip 문제 14건 중 10건은 컴파일을 통과했다. 초기화 순서 NPE, 컬렉션 성능, safe area·터치 의미 차이 등이다. 양 플랫폼에서 같은 시나리오를 돌려 로그를 비교하는 검증이 필요하다
 - **`#if SKIP` 코드는 Swift 컴파일러가 검사하지 않는다.** iOS 빌드가 통과해도 Android 컴파일은 실패할 수 있다
 - **Skip 내부 규칙 의존**: 에셋 복사 경로(M6), 앱 셸이 Activity 콜백을 넘기지 않는 구조(M8·M9·M11)
 - **패리티 테스트(`skip test`) 불가**: NMapsMap에 macOS 슬라이스가 없다
 - **map-sdk R8 경고 612건**: 지금은 영향이 없지만, AGP/R8을 올릴 때 Release 실행을 다시 확인해야 한다
+- **Skip 동시성 의미 차이(D2·D4)**: `[weak self]`는 무시된다(구독을 명시 해제해야 한다). View의 `async` 메서드는 Android에서만 백그라운드 스레드에서 돈다(`@MainActor`를 명시해야 한다). 기존 D2·D3·M 데모에는 아직 `@MainActor`를 붙이지 않았다
+- **DB 쓰기 비용**: 행마다 커밋하면 Android 행당 약 1.4ms다. 쓰기는 트랜잭션으로 묶는다. Android 일괄 insert는 iOS의 약 6배 느리다(JNA 경유로 추정, 미검증)
+- **실기기 미측정**: 모든 수치는 시뮬레이터·에뮬레이터 값이다
 
 <img alt="Release 빌드 실행: iOS 카메라·성능, Android 지도·오버레이·현위치·클러스터" src="docs/images/release-run.jpg" width="100%" />
 
@@ -86,6 +99,15 @@ NaverMapView (SwiftUI, 공통 진입점)  ←→  NaverMapState (@Observable, �
 - 카메라·현위치 명령은 id 붙은 토큰으로 보내고, 플랫폼은 마지막으로 적용한 id와 다를 때만 적용한다
 - 지도 → Swift 이벤트는 공통 enum(`MapCameraEvent`, `MapLocationEvent`)으로 올린다
 
+```
+PlaceListState (@MainActor @Observable)  ──fetchAll──▶  PlaceRepository (actor, 단일 연결)
+       ▲                                                   │ write → SkipSQL onUpdate 훅 → 버전 +1
+       └──────────── 변경 알림(version) ◀──────────────────┘
+PlaceDatabase (SkipSQL SQLContext, 마이그레이션·CRUD) — SQL 타입은 이 파일 밖으로 내보내지 않는다
+```
+
+- DB 쓰기는 상태 → 저장소로만 하고, 화면(목록·지도 마커)은 훅 → 재조회로만 바뀐다. 재조회가 겹치면 더 큰 버전의 스냅샷만 반영한다
+
 ## 실행 방법
 
 ### 환경
@@ -96,6 +118,7 @@ NaverMapView (SwiftUI, 공통 진입점)  ←→  NaverMapState (@Observable, �
 | Xcode / Swift | 26.3 / 6.2, iOS 17.0+ |
 | Android | minSdk 28, compileSdk 37, Kotlin 2.3.0, AGP 9.2.0 |
 | 네이버 지도 SDK | iOS NMapsMap 3.24.1 (SPM) / Android map-sdk 3.24.1 (Maven) |
+| 로컬 DB | SkipSQL 0.16.1 (SPM, Gradle 의존성은 Skip이 자동 추가) |
 
 ### 1. 인증 키 준비
 
@@ -134,8 +157,8 @@ xcodebuild -workspace Project.xcworkspace -scheme "SwiftUIPoCSkip App" -configur
 ```
 
 - `Darwin/SwiftUIPoCSkip.xcconfig`의 기본값은 `SKIP_ACTION = launch`다. Xcode에서 실행할 때 에뮬레이터가 꺼져 있으면 Android 단계가 실패한다
-- 앱은 탭 5개(Map / Camera / Marker / Overlay / Lab)로 되어 있다. Lab에는 현위치, 지도 모양, SwiftUI 조합, 생명주기, 성능, A/B/C 비교 데모가 있다
-- iOS는 실행 인자로 화면을 지정할 수 있다. 예: `xcrun simctl launch booted com.yslee.swiftuipocskip -tab lab -labRoute abc -abcAutorun YES`
+- 앱은 탭 5개(Map / Camera / Marker / Overlay / Lab)로 되어 있다. Lab에는 현위치, 지도 모양, SwiftUI 조합, 생명주기, 성능, A/B/C 비교, 로컬 DB(D1~D4) 데모가 있다
+- iOS는 실행 인자로 화면을 지정할 수 있다. 예: `xcrun simctl launch booted com.yslee.swiftuipocskip -tab lab -labRoute abc -abcAutorun YES`. DB 데모 경로는 `database`(D1) · `places`(D2) · `placeMap`(D3) · `dbPerf`(D4)이고, 자동 실행 키는 `-<경로>Autorun YES`다
 
 ### 3. 로그
 
@@ -154,6 +177,7 @@ Sources/SwiftUIPoCSkip/
   NaverMapView+iOS.swift      # iOS 구현(#if !SKIP)
   NaverMapView+Android.swift  # Android 구현(#if SKIP, A안)
   NaverMapState.swift, Map*.swift   # 공통 상태·모델·diff
+  Place*.swift                # 로컬 DB: 모델·SkipSQL 계층·actor 저장소·목록 상태
   *DemoView.swift             # 항목별 데모 화면
   Skip/skip.yml               # Android Gradle 의존성·Maven 저장소
   Skip/*.kt                   # 직접 작성한 Kotlin(M14 B안 비교용)
@@ -161,7 +185,7 @@ Darwin/                       # iOS 앱 셸
 Android/                      # Android 앱 셸
 docs/
   poc-findings.md             # 전체 상태 표, 걸림돌 목록
-  poc/M1.md … M14.md          # 항목별 계획·결과·걸림돌·비용
+  poc/M1.md … M14.md, D1.md … D4.md  # 항목별 계획·결과·걸림돌·비용
   naver-map-ios-notes.md      # iOS 연동 패턴 노트
 ```
 
