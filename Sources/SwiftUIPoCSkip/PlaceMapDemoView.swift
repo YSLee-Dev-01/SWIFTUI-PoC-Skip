@@ -121,7 +121,8 @@ private extension PlaceMapDemoView {
 }
 
 // MARK: - Method
-private extension PlaceMapDemoView {
+/// D4 측정(`DatabasePerfView`)이 같은 변환을 재므로 internal로 둔다.
+extension PlaceMapDemoView {
     static func markerId(_ id: Int64) -> String {
         "place-\(id)"
     }
@@ -136,7 +137,10 @@ private extension PlaceMapDemoView {
         }
         return markers
     }
+}
 
+// MARK: - Method
+private extension PlaceMapDemoView {
     func handleMarkerTap(_ markerId: String) {
         guard let place = self.places.places.first(where: { $0.id.map { Self.markerId($0) } == markerId }), let id = place.id else {
             logger.error("D3: 탭한 마커의 장소 없음 \(markerId)")

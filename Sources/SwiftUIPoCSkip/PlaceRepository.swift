@@ -44,6 +44,19 @@ actor PlaceRepository {
         return PlaceSnapshot(version: self.dataVersion, places: places)
     }
 
+    func count() throws -> Int64 {
+        try self.openedDatabase().count()
+    }
+
+    func fetch(id: Int64) throws -> Place? {
+        try self.openedDatabase().fetch(id: id)
+    }
+
+    /// 이름에 `keyword`가 들어간 장소(LIKE, 인덱스를 못 쓰는 전체 스캔). 와일드카드(`%`, `_`)는 이스케이프하지 않는다(D4 측정용).
+    func search(keyword: String) throws -> [Place] {
+        try self.openedDatabase().fetchAll(nameContains: keyword)
+    }
+
     /// 새 장소를 추가하고 id가 채워진 값을 돌려준다.
     func add(name: String, coordinate: MapCoordinate, source: String) throws -> Place {
         let database = try self.openedDatabase()
