@@ -30,7 +30,7 @@
 
 - CRUD·`SQLCodable` 매핑·트랜잭션·마이그레이션(D1), actor 저장소 + 변경 훅 + `@Observable` 상태로 쓰기 후 화면 갱신·재시작 후 유지(D2), DB 장소 ↔ 지도 마커 표시·편집·삭제(D3)가 **플랫폼별 코드 0줄**로 양쪽에서 동작한다
 - 장소 1만 개(Release): `fetchAll` iOS 15ms / Android 90ms, 일괄 insert 0.1s / 0.6s, 마커 변환 17ms 이하. Android R8 Release에서도 규칙 추가 없이 동작한다(D4)
-- 암호화·FTS·JSON·UPSERT를 minSdk 28~33 기기에서 써야 하면 SkipSQLPlus로 바꾼다(Plus 빌드는 NDK 미설치로 미검증). SwiftData·CoreData는 Skip 문서에 지원 언급이 없어 제외했다(미검증)
+- 본 프로젝트 요구사항(암호화·전문 검색 불필요, 데이터 1만 개 이하, 서버 동기화 없음)에 따라 SkipSQL(시스템 SQLite)로 확정했다. SkipSQLPlus는 쓰지 않으므로 추가 검증 항목은 없다. 단, minSdk 28 기기의 오래된 SQLite를 고려해 SQL은 UPSERT·RETURNING·JSON 없이 쓴다. SwiftData·CoreData는 Skip 문서에 지원 언급이 없어 제외했다(미검증)
 
 ## 검증 결과
 
