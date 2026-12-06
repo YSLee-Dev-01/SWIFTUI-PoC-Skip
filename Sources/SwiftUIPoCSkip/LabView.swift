@@ -81,7 +81,7 @@ struct LabView: View {
                     }
                 }
                 Button(self.isAutorunning ? "실행 중…" : "push/pop 자동 실행") {
-                    self.autorunTask = Task {
+                    self.autorunTask = Task { @MainActor in
                         await self.runNestedScenario()
                     }
                 }
@@ -151,6 +151,8 @@ private extension LabView {
 }
 
 // MARK: - Method
+/// `@MainActor`: Skip(Android)은 View의 격리 없는 `async` 메서드를 백그라운드(`Async.run`)에서 돌린다 → 메인으로 고정한다(CLAUDE.md [D4]).
+@MainActor
 private extension LabView {
     /// 지도 화면을 3단계 push한 뒤 하나씩 pop한다. 각 단계 사이에 지도 준비·해제 로그가 나온다.
     func runNestedScenario() async {

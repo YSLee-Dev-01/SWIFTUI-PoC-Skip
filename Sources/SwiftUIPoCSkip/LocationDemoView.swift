@@ -62,7 +62,7 @@ private extension LocationDemoView {
             }
             .font(.caption)
             Button(self.isAutorunning ? "실행 중" : "자동") {
-                self.scenarioTask = Task {
+                self.scenarioTask = Task { @MainActor in
                     await self.runScenario()
                 }
             }
@@ -82,6 +82,8 @@ private extension LocationDemoView {
 }
 
 // MARK: - Method
+/// `@MainActor`: Skip(Android)은 View의 격리 없는 `async` 메서드를 백그라운드(`Async.run`)에서 돌린다 → 메인으로 고정한다(CLAUDE.md [D4]).
+@MainActor
 private extension LocationDemoView {
     /// 양 플랫폼에서 같은 순서로 모드를 바꿔 로그를 비교한다.
     func runScenario() async {

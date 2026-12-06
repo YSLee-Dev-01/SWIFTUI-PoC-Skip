@@ -47,7 +47,7 @@ struct PlaceListDemoView: View {
         .onDisappear {
             let state = self.state
             let session = state.session
-            Task {
+            Task { @MainActor in
                 await state.stop(session: session)
             }
         }
@@ -67,7 +67,7 @@ private extension PlaceListDemoView {
             }
             HStack(spacing: 6) {
                 Button("추가") {
-                    Task {
+                    Task { @MainActor in
                         await self.state.add(name: "장소 \(self.state.places.count + 1)", coordinate: MapCoordinate(latitude: 37.5666, longitude: 126.9784))
                     }
                 }
@@ -75,7 +75,7 @@ private extension PlaceListDemoView {
                     guard let first = self.state.places.first, let id = first.id else {
                         return
                     }
-                    Task {
+                    Task { @MainActor in
                         await self.state.rename(id: id, to: first.name + "*")
                     }
                 }
@@ -83,12 +83,12 @@ private extension PlaceListDemoView {
                     guard let id = self.state.places.last?.id else {
                         return
                     }
-                    Task {
+                    Task { @MainActor in
                         await self.state.delete(id: id)
                     }
                 }
                 Button("외부 쓰기") {
-                    Task {
+                    Task { @MainActor in
                         await Self.writeExternally()
                     }
                 }
@@ -97,12 +97,12 @@ private extension PlaceListDemoView {
             .font(.caption)
             HStack(spacing: 6) {
                 Button("전체 삭제") {
-                    Task {
+                    Task { @MainActor in
                         await self.state.deleteAll()
                     }
                 }
                 Button(self.isRunning ? "실행 중…" : "D2 시나리오") {
-                    Task {
+                    Task { @MainActor in
                         await self.runScenario()
                     }
                 }
@@ -118,6 +118,8 @@ private extension PlaceListDemoView {
 }
 
 // MARK: - Method
+/// `@MainActor`: Skip(Android)은 View의 격리 없는 `async` 메서드를 백그라운드(`Async.run`)에서 돌린다 → 메인으로 고정한다(CLAUDE.md [D4]).
+@MainActor
 private extension PlaceListDemoView {
     /// 이전 실행이 남긴 개수와 첫 로드 개수를 비교한다.
     func checkPersistence() {

@@ -54,7 +54,7 @@ private extension StyleDemoView {
             }
             .pickerStyle(.segmented)
             Button(self.isAutorunning ? "실행 중" : "자동") {
-                self.scenarioTask = Task {
+                self.scenarioTask = Task { @MainActor in
                     await self.runScenario()
                 }
             }
@@ -85,6 +85,8 @@ private extension StyleDemoView {
 }
 
 // MARK: - Method
+/// `@MainActor`: Skip(Android)은 View의 격리 없는 `async` 메서드를 백그라운드(`Async.run`)에서 돌린다 → 메인으로 고정한다(CLAUDE.md [D4]).
+@MainActor
 private extension StyleDemoView {
     func toggle(_ group: MapLayerGroup) {
         if self.appearance.layers.contains(group) {

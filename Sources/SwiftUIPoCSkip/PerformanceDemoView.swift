@@ -84,7 +84,7 @@ private extension PerformanceDemoView {
                 .buttonStyle(.bordered)
                 Button("줌 애니") {
                     self.autorunTask?.cancel()
-                    self.autorunTask = Task {
+                    self.autorunTask = Task { @MainActor in
                         await self.measureAnimation()
                     }
                 }
@@ -92,7 +92,7 @@ private extension PerformanceDemoView {
                 .disabled(self.isAutorunning)
                 Button(self.isAutorunning ? "실행 중" : "자동") {
                     self.autorunTask?.cancel()
-                    self.autorunTask = Task {
+                    self.autorunTask = Task { @MainActor in
                         await self.runScenario()
                     }
                 }
@@ -106,6 +106,8 @@ private extension PerformanceDemoView {
 }
 
 // MARK: - Method
+/// `@MainActor`: Skip(Android)은 View의 격리 없는 `async` 메서드를 백그라운드(`Async.run`)에서 돌린다 → 메인으로 고정한다(CLAUDE.md [D4]).
+@MainActor
 private extension PerformanceDemoView {
     var clustering: MapClustering? {
         guard self.isClustered else {

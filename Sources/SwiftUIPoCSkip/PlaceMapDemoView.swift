@@ -72,7 +72,7 @@ struct PlaceMapDemoView: View {
             let listPanel = self.listPanel
             let placesSession = places.session
             let listPanelSession = listPanel.session
-            Task {
+            Task { @MainActor in
                 await places.stop(session: placesSession)
                 await listPanel.stop(session: listPanelSession)
             }
@@ -86,12 +86,12 @@ private extension PlaceMapDemoView {
         PlaceEditSheetView(
             place: selection.place,
             onSave: { updated in
-                Task {
+                Task { @MainActor in
                     await self.save(updated)
                 }
             },
             onDelete: {
-                Task {
+                Task { @MainActor in
                     await self.deletePlace(id: selection.id)
                 }
             }
@@ -107,7 +107,7 @@ private extension PlaceMapDemoView {
                     self.isAddMode.toggle()
                 }
                 Button(self.isRunning ? "실행 중…" : "D3 시나리오") {
-                    Task {
+                    Task { @MainActor in
                         await self.runScenario()
                     }
                 }
@@ -140,6 +140,8 @@ extension PlaceMapDemoView {
 }
 
 // MARK: - Method
+/// `@MainActor`: Skip(Android)은 View의 격리 없는 `async` 메서드를 백그라운드(`Async.run`)에서 돌린다 → 메인으로 고정한다(CLAUDE.md [D4]).
+@MainActor
 private extension PlaceMapDemoView {
     func handleMarkerTap(_ markerId: String) {
         guard let place = self.places.places.first(where: { $0.id.map { Self.markerId($0) } == markerId }), let id = place.id else {
@@ -160,7 +162,7 @@ private extension PlaceMapDemoView {
         let name = "새 장소 \(self.places.places.count + 1)"
         self.lastEvent = "추가 \(name)"
         logger.info("D3: 지도 탭 → 추가 \(name) (\(coordinate.latitude), \(coordinate.longitude))")
-        Task {
+        Task { @MainActor in
             await self.places.add(name: name, coordinate: coordinate)
         }
     }
