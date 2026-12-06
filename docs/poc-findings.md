@@ -94,7 +94,7 @@
 | D2 | update 훅은 같은 연결의 쓰기만 알린다 / 조건 없는 DELETE는 훅 없음(truncate 최적화) / 롤백돼도 호출됨 | SQLite 사양 | 단일 연결(`PlaceRepository.shared`), `DELETE … WHERE 1`, 실패 시에도 개수 비움 |
 | D3 | Android 지도가 아래 목록 패널·탭바까지 덮음 | Skip 한계(M2 재확인) | `NaverMapView(ignoresSafeArea: false)` |
 | D3 | `onDisappear`의 `stop`이 재진입한 화면의 `start` 뒤에 도착하면 구독이 끊길 수 있음 | 동시성 설계 | `session` 토큰 + `stop(session:)` (재현 미확인) |
-| D4 | Skip(Android)은 SwiftUI View를 MainActor로 보지 않아 View의 `async` 메서드를 `withContext(Dispatchers.Default)`에서 돌린다(iOS는 메인). `Task { @MainActor in }`만으로는 부족 | Skip 한계 | `@MainActor private extension`으로 명시. 기존 D2·D3·M 데모는 미적용(증상 없음, 리스크로 남음) |
+| D4 | Skip(Android)은 SwiftUI View를 MainActor로 보지 않아 View의 `async` 메서드를 `withContext(Dispatchers.Default)`에서 돌린다(iOS는 메인). `Task { @MainActor in }`만으로는 부족 | Skip 한계 | `@MainActor private extension`으로 명시. 기존 D2·D3·M 데모 7개 화면에도 적용(2026-12-06, 시나리오 결과 변화 없음) |
 | D4 | 행마다 커밋하면 Android 행당 ~1.4ms / iOS ~0.5ms(묶음 대비 23~50배) | SQLite 특성 | 트랜잭션(`addBatch`) |
 | D4 | Android 일괄 insert가 iOS의 약 6배(1만 개 0.6s) | SkipFFI(JNA) 추정(미검증) | 1만 개 규모는 그대로 둠 |
 | D4 | JNA `libjnidispatch.so`가 ABI 6종(mips 포함) 들어간다(~830KB) | 라이브러리 패키징 | AAB 배포면 무관 |
